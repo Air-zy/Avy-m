@@ -35,6 +35,7 @@ class GradioClient {
         if (this.fn) return this.fn;
 
         const res = await fetch(`${this.baseUrl}/config`, { headers: this.buildHeaders() });
+        await this.checkRunning(res);
         if (!res.ok) throw new Error(`config ${res.status} ${res.statusText}`);
 
         const dep = (await res.json()).dependencies.find((d) => d.api_name === this.apiName);
@@ -42,6 +43,23 @@ class GradioClient {
 
         this.fn = { id: dep.id, triggerId: dep.targets?.[0]?.[0] };
         return this.fn;
+    }
+
+    // A Space that's asleep, building, paused or disabled answers every route with a
+    // "Preparing Space" web page -- status 206, so res.ok still passes -- instead of its
+    // API. That page's canonical link names the Space, so ask the Hub why it's down.
+    async checkRunning(res) {
+        if (!(res.headers.get("content-type") || "").includes("text/html")) return;
+
+        const id = res.headers.get("link")?.match(/huggingface\.co\/spaces\/([^>]+)>/)?.[1];
+        let why = "it served a web page instead of its API";
+        if (id) {
+            try {
+                const rt = await (await fetch(`https://huggingface.co/api/spaces/${id}/runtime`)).json();
+                if (rt.stage) why = rt.errorMessage ? `${rt.stage} - ${rt.errorMessage}` : rt.stage;
+            } catch { }
+        }
+        throw new Error(`space ${id || this.baseUrl} isn't running: ${why}`);
     }
 
     async generate(data) {
@@ -60,6 +78,7 @@ class GradioClient {
             }),
         });
 
+        await this.checkRunning(join);
         if (!join.ok) {
             throw new Error(`queue/join ${join.status} ${join.statusText}\n${await join.text()}`);
         }
@@ -74,6 +93,7 @@ class GradioClient {
             { headers: this.buildHeaders() }
         );
 
+        await this.checkRunning(res);
         if (!res.ok) throw new Error(`queue/data ${res.status} ${res.statusText}`);
         if (!res.body) throw new Error("No response body returned by the server.");
 

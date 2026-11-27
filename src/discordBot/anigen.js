@@ -16,32 +16,21 @@ const getRandomResolution = (options) => {
 async function rawGen(body) {
   const resolution = body.resolution || getRandomResolution(resolutionOptions)
 
-  // Krea2 Turbo: 41 positional args, see /gradio_api/info. No negative prompt slot.
+  // krea/Krea-2 /generate: 9 positional args, see /gradio_api/info.
   const data = [
-    "text2image",
     body.input || "",
-    null,                 // edit instruction
-    null,                 // reference image
-    null,                 // second reference image
-    resolution[0], resolution[1],
-    1.4,                  // target megapixels
-    768,                  // grounding resolution
-    1, 1,                 // reference strengths
-    body.steps || 4,      // turbo: 4-40
-    body.guidance || 1,   // turbo CFG: 1-5
-    "euler", "beta",
+    "",                   // negative prompt: Turbo ignores it
+    "Turbo",
+    body.steps || 8,      // 1-50
+    body.guidance ?? 0,   // 0-10, Turbo runs without CFG
+    resolution[0], resolution[1], // 512-2048, multiples of 16
     body.seed ?? Math.floor(Math.random() * 2 ** 31),
     false,                // randomize seed
-    0,                    // GPU budget: automatic
-    "pornmasterKrea2_v2TurboInt8.safetensors", // Chill bro its not a porn generator this guy is just names it weird
-    null, null, null,     // custom base model repo/file/revision
-    { headers: ["repo_id", "filename", "revision", "weight"], data: [], metadata: null },
-    ...Array(18).fill(0), // catalog LoRA sliders, all off
   ];
 
-  console.log("drawing:", data[1], "seed", data[15])
-  const [gallery] = await HF_API.drawClient.generate(data);
-  const url = gallery?.[0]?.image?.url;
+  console.log("drawing:", data[0], "seed", data[7])
+  const [image] = await HF_API.drawClient.generate(data);
+  const url = image?.url;
   if (!url) throw new Error("rawGen: no image returned");
 
   const res = await fetch(url);
@@ -59,8 +48,9 @@ async function generate(input, upscale = false, opts = {}) {
 
   const resolution = getRandomResolution(resolutionOptions);
 
-  const steps = 4;
-  const guidance = 1;
+  // the Space's own Turbo defaults
+  const steps = 8;
+  const guidance = 0;
   
   const seed = (typeof opts.seed === "number") ? opts.seed : Math.floor(Math.random() * 2 ** 31);
 

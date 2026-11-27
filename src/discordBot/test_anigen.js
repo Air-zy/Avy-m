@@ -1,4 +1,4 @@
-// Live check against the Krea2 Turbo space. Fails if the 41-arg payload drifts.
+// Live check against the krea/Krea-2 space. Fails if the 9-arg payload drifts.
 // HF_TOKEN=hf_... node src/discordBot/test_anigen.js
 // Without a token this burns the anonymous ZeroGPU quota and starts erroring after a
 // couple of runs -- the space reports that as a bare `event: error` with null data.
@@ -12,8 +12,8 @@ stub.filename = id;
 stub.loaded = true;
 stub.exports = {
   drawClient: new GradioClient({
-    baseUrl: "https://mrddickdickenson-krea-2-turbo-i2i.hf.space",
-    apiName: "_generate_wrapper",
+    baseUrl: "https://krea-krea-2.hf.space",
+    apiName: "generate",
     tokens: process.env.HF_TOKEN ? [process.env.HF_TOKEN] : [],
   }),
 };
