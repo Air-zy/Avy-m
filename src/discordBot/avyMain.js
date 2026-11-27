@@ -1,6 +1,7 @@
 const fs = require('fs');
 const envDecrypt = require('../envDecrypt.js');
 const discordjs = require("discord.js");
+const { startMemeStatus } = require("./modules/memeStatus.js");
 const {
   Client,
   GatewayIntentBits,
@@ -27,17 +28,8 @@ const client = new Client({
 client.on('ready', async () => {
   console.log(`[SUCCESS login] ${client.user.tag}!`);
 
-  await client.user.setPresence({
-    activities: [{
-      name: "kya", // The name of the activity
-      type: 4, // https://discord.js.org/docs/packages/discord-api-types/0.38.43/v10/ActivityType:Enum
-      state: "kya",
-    }],
-    //status: 'online'
-    // online
-    // dnd
-    // idle
-  });
+  // Custom status = newest LIMC video title, checked hourly (falls back to "kya")
+  startMemeStatus(client);
 
   const commands = JSON.parse(fs.readFileSync('src/discordBot/json_storage/discordCmds.json'));
   const rest = new REST({ version: '10' }).setToken(
