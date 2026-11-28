@@ -140,10 +140,17 @@ async function yahoo(q) {
 }
 
 // ---------- 2. tikwm hashtag chain ----------
+// Koyeb's IP got 403s from all of tikwm on 2026-11-28 (fetch and curl), so after a block leave it alone a while
+let tikwmDownUntil = 0;
+const tikwmDown = () => Date.now() < tikwmDownUntil;
+
 async function tikwm(path, body) {
   await tikwmSlot();
   const r = await get('https://www.tikwm.com/api/' + path, { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
-  if (r.blocked) throw new Error(`tikwm ${path} ${r.status} blocked via ${r.via}`);
+  if (r.blocked) {
+    tikwmDownUntil = Date.now() + 30 * 60e3;
+    throw new Error(`tikwm ${path} ${r.status} blocked via ${r.via}, skipping tikwm for 30 min`);
+  }
   const j = JSON.parse(r.text);
   if (j.code !== 0) throw new Error(`tikwm ${path} code ${j.code} ${j.msg || ''}`);
   return { data: j.data, via: r.via };
@@ -163,6 +170,7 @@ function pickHashtag(list, q) {
 }
 
 async function tikwmChain(q) {
+  if (tikwmDown()) { log('tikwm: skipped (blocked recently)'); return []; }
   const s = await tikwm('challenge/search', `keywords=${enc(q)}&count=10&cursor=0`);
   const tag = pickHashtag(s.data?.challenge_list || [], q);
   if (!tag) {
@@ -326,4 +334,4 @@ async function find(q, { seen = new Set(), tries = 3 } = {}) {
   return { items: picks, poolSize: hit.items.length, socialFound: hit.items.some((c) => c.platform !== 'youtube') };
 }
 
-module.exports = { find, blocked, memeQuery, canon };
+module.exports = { find, blocked, memeQuery, canon, tikwmDown };

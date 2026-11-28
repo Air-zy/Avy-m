@@ -53,7 +53,7 @@ function footer(c, { link = false } = {}) {
 }
 
 const fixer = (c) => (c.platform === 'tiktok' ? `https://tnktok.com/@${c.author}/video/${c.id}` : `https://fixupx.com/i/status/${c.id}`);
-const asFile = (c, buf) => ({ content: footer(c, { link: true }), files: [new AttachmentBuilder(buf, { name: `${c.platform}_${c.id}.mp4` })], how: `attached ${(buf.length / 1048576).toFixed(1)}MB` });
+const asFile = (c, buf, from) => ({ content: footer(c, { link: true }), files: [new AttachmentBuilder(buf, { name: `${c.platform}_${c.id}.mp4` })], how: `attached ${(buf.length / 1048576).toFixed(1)}MB from ${from}` });
 const asLink = (c, why) => ({ content: `${fixer(c)}\n${footer(c)}`, how: `fixer link (${why})` });
 
 async function download(url, alt, cap) {
@@ -62,17 +62,43 @@ async function download(url, alt, cap) {
   return [buf, failed];
 }
 
+const DISCORDBOT = 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)';
+
+// tikwm is blocked from Koyeb (403, 2026-11-28), so tiktoks come through the fixers' own downloads:
+// tnktok's /generate/video/<id>.mp4 redirects to a freshly signed tiktok cdn mp4 and 404s for deleted
+// posts; kktiktok sends Discordbot straight to the mp4. tikwm is only the last try, when it isn't blocked.
+async function prepareTiktok(c, cap) {
+  if (c.size > cap) return asLink(c, 'too big to attach');
+  if (c.play) {
+    const [buf, failed] = await download(c.play, null, cap);
+    if (buf) return asFile(c, buf, 'tikwm');
+    log(`tikwm mp4 for ${c.id} failed (${failed})`); // signed url expired, or the cdn refuses this box
+  }
+
+  let [buf, failed] = await fetchMedia(`https://tnktok.com/generate/video/${c.id}.mp4`, cap);
+  if (buf) return asFile(c, buf, 'tnktok');
+  if (typeof failed === 'number') return asLink(c, 'too big to attach');
+  if (/^404/.test(failed)) { log(`tiktok ${c.id} is gone (tnktok 404), skipped`); return null; }
+  log(`tnktok download for ${c.id} failed (${String(failed).slice(0, 100)})`);
+
+  [buf, failed] = await fetchMedia(`https://www.kktiktok.com/@${c.author}/video/${c.id}`, cap, { 'User-Agent': DISCORDBOT });
+  if (buf) return asFile(c, buf, 'kktiktok');
+  if (typeof failed === 'number') return asLink(c, 'too big to attach');
+  log(`kktiktok download for ${c.id} failed (${String(failed).slice(0, 100)})`);
+
+  if (search.tikwmDown()) return asLink(c, 'every download failed');
+  return viaResolve(c, cap);
+}
+
 // -> { content, files?, how } to post, or null when this candidate is dead / unsafe / not a video
 async function prepare(c, cap) {
   if (c.platform === 'youtube') return { content: `${c.url}\n${footer(c)}`, how: 'youtube link' }; // discord plays these itself
+  if (c.platform === 'tiktok') return prepareTiktok(c, cap);
+  return viaResolve(c, cap);
+}
 
-  if (c.platform === 'tiktok' && c.play && c.size && c.size <= cap) {
-    const [buf, failed] = await download(c.play, null, cap);
-    if (buf) return asFile(c, buf);
-    log(`tikwm mp4 for ${c.id} failed (${failed}), resolving the post instead`); // signed url expired, or the cdn refuses this box
-  }
-  if (c.platform === 'tiktok' && c.size > cap) return asLink(c, 'too big to attach');
-
+// tikwm (tiktok) / fxtwitter (x) through downloadAny, the same resolvers /tomp4 uses
+async function viaResolve(c, cap) {
   const postUrl = c.platform === 'x' ? `https://x.com/i/status/${c.id}` : c.url;
   let found;
   try {
@@ -88,7 +114,7 @@ async function prepare(c, cap) {
   const v = found.items.find((i) => i.kind === 'video');
   if (!v) { log(`${c.platform} ${c.id} has no video (slideshow / photos), skipped`); return null; }
   const [buf, failed] = await download(v.url, v.alt, cap);
-  if (buf) return asFile(c, buf);
+  if (buf) return asFile(c, buf, found.source);
   return asLink(c, typeof failed === 'number' ? 'too big to attach' : `download failed: ${String(failed).slice(0, 80)}`);
 }
 
