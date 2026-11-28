@@ -31,6 +31,9 @@ client.on('ready', async () => {
   // Custom status = newest LIMC video title, checked hourly (falls back to "kya")
   startMemeStatus(client);
 
+  // fetch yt-dlp (~40MB) a minute after boot so the first /tomp4 that needs it isn't slow
+  setTimeout(() => require('./modules/ytdlp.js').ensure().catch(() => {}), 60000);
+
   const commands = JSON.parse(fs.readFileSync('src/discordBot/json_storage/discordCmds.json'));
   const rest = new REST({ version: '10' }).setToken(
     envDecrypt(process.env.avyKey, process.env.dToken)

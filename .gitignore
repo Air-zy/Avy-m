@@ -5,3 +5,5 @@ node_modules/
 .airzy
 *CLAUDE.md
 *AGENTS.md
+reports/
+research_notes/

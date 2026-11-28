@@ -21,7 +21,7 @@
   },
   {
     "name": "tomp4",
-    "description": "downloads a url as mp4",
+    "description": "downloads the videos/photos from a link",
     "integration_types": [0, 1],
     "contexts": [0, 1, 2],
     "options": [
