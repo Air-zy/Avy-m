@@ -146,5 +146,20 @@
     "type": 3,
     "integration_types": [0, 1],
     "contexts": [0, 1, 2]
+  },
+  {
+    "name": "video",
+    "description": "finds a random short video about something (leave empty for the meme in my status)",
+    "integration_types": [0, 1],
+    "contexts": [0, 1, 2],
+    "options": [
+      {
+        "name": "prompt",
+        "description": "what it's about (a meme's name works best)",
+        "type": 3,
+        "required": false,
+        "max_length": 100
+      }
+    ]
   }
 ]

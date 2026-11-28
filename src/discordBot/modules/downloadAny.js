@@ -53,17 +53,20 @@ async function x(u, limit) {
   // a quote post with no media of its own: use the quoted post's media
   const media = j.tweet.media?.all?.length ? j.tweet.media.all : (j.tweet.quote?.media?.all || []);
   if (!media.length) throw new UserError('that post has no photos or videos', { final: true });
-  return media.map((m) => {
-    if (m.type === 'photo') {
-      return { kind: 'image', url: m.url + (m.url.includes('?') ? '' : '?name=orig'), ext: m.url.match(/\.(jpe?g|png|webp)\b/)?.[1] || 'jpg' };
-    }
-    // videos and gifs: best bitrate whose estimated size still fits, worst one as fallback
-    const mp4s = (m.variants || []).filter((v) => v.content_type === 'video/mp4').sort((a, b) => b.bitrate - a.bitrate);
-    const fits = mp4s.find((v) => !m.duration || (v.bitrate * m.duration) / 8 < limit * 0.9);
-    const worst = mp4s[mp4s.length - 1];
-    const best = fits || worst;
-    return { kind: 'video', url: best?.url || m.url, alt: worst && worst !== best ? worst.url : null, ext: 'mp4' };
-  });
+  const sensitive = !!(j.tweet.possibly_sensitive || j.tweet.quote?.possibly_sensitive); // /video skips these
+  return media.map((m) => ({ ...xItem(m, limit), sensitive }));
+}
+
+function xItem(m, limit) {
+  if (m.type === 'photo') {
+    return { kind: 'image', url: m.url + (m.url.includes('?') ? '' : '?name=orig'), ext: m.url.match(/\.(jpe?g|png|webp)\b/)?.[1] || 'jpg' };
+  }
+  // videos and gifs: best bitrate whose estimated size still fits, worst one as fallback
+  const mp4s = (m.variants || []).filter((v) => v.content_type === 'video/mp4').sort((a, b) => b.bitrate - a.bitrate);
+  const fits = mp4s.find((v) => !m.duration || (v.bitrate * m.duration) / 8 < limit * 0.9);
+  const worst = mp4s[mp4s.length - 1];
+  const best = fits || worst;
+  return { kind: 'video', url: best?.url || m.url, alt: worst && worst !== best ? worst.url : null, ext: 'mp4' };
 }
 
 // ---------- Instagram: RapidAPI (200 requests/month on this key) ----------
@@ -102,12 +105,17 @@ async function instagram(u) {
 }
 
 // ---------- TikTok: tikwm, videos and photo slideshows (free tier: ~1 request/second) ----------
-let tikwmLast = 0;
+// every tikwm call (this resolver and /video's hashtag search) waits for its own slot 1.1s apart
+let tikwmNext = 0;
+async function tikwmSlot() {
+  const at = Math.max(Date.now(), tikwmNext);
+  tikwmNext = at + 1100;
+  if (at > Date.now()) await new Promise((r) => setTimeout(r, at - Date.now()));
+}
+
 async function tiktok(u) {
   if (!/\/(video|photo)\/\d+/.test(u.pathname)) throw new UserError('that tiktok link is dead or not a post', { final: true });
-  const wait = tikwmLast + 1100 - Date.now();
-  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-  tikwmLast = Date.now();
+  await tikwmSlot();
   const r = await fetch('https://www.tikwm.com/api/?hd=1&url=' + encodeURIComponent(u.href), { headers: { 'User-Agent': UA }, signal: T(25000) });
   const j = await r.json().catch(() => null);
   if (!j || j.code !== 0) throw new UserError('tiktok: ' + (j?.msg || 'no answer'));
@@ -206,7 +214,8 @@ async function pinterest(u, limit) {
 const DIRECT = /\.(mp4|mov|webm|m4v|jpe?g|png|gif|webp|mp3|m4a|ogg)$/i;
 const IMAGE_EXT = /\.(jpe?g|png|gif|webp)$/i;
 
-async function resolve(text, { limit = 10 << 20 } = {}) {
+// noYtdlp: for /video, which would rather try its next search result than start a 120-300MB yt-dlp
+async function resolve(text, { limit = 10 << 20, noYtdlp = false } = {}) {
   const u = await unshorten(normalize(text));
   const h = u.hostname;
   let source = 'yt-dlp';
@@ -227,7 +236,7 @@ async function resolve(text, { limit = 10 << 20 } = {}) {
     try {
       items = await handler(u, limit);
     } catch (e) {
-      if (e.final) throw e;
+      if (e.final || noYtdlp) throw e;
       // the free source is down or confused: yt-dlp knows most of these sites too
       console.log(`[tomp4] ${source} failed (${e.message}), trying yt-dlp`);
       try { items = await viaYtdlp(u, limit); source = 'yt-dlp'; } catch { throw e instanceof UserError ? e : new UserError(`${source} broke: ${String(e.message).slice(0, 200)}`); }
@@ -238,4 +247,4 @@ async function resolve(text, { limit = 10 << 20 } = {}) {
   return { source, items: items.slice(0, 10) }; // discord: 10 attachments per message
 }
 
-module.exports = { resolve, UserError, normalize };
+module.exports = { resolve, UserError, normalize, tikwmSlot };

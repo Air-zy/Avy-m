@@ -53,4 +53,7 @@ function startMemeStatus(client) {
   setInterval(() => refresh(client), CHECK_EVERY_MS);
 }
 
-module.exports = { startMemeStatus };
+// the meme in the status right now, or null while it shows the fallback (/video uses this for an empty prompt)
+const currentMeme = () => (currentStatus === FALLBACK ? null : currentStatus);
+
+module.exports = { startMemeStatus, currentMeme };

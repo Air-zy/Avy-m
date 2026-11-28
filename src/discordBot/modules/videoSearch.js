@@ -1,0 +1,329 @@
+// /video's search side: prompt -> a pool of short-video candidates -> a few random picks to try.
+// Researched 2026-11-28 (reports/Video search command for Avy.md, gitignored). Free sources only:
+//   1. Yahoo Video (Bing's video index): fresh TikToks, a few X posts, lots of YouTube. One request.
+//   2. tikwm keyword -> hashtag -> videos: direct TikTok mp4s, fresh when the meme has its own new tag.
+//   3. You.com keyless search (100/day): more TikTok links when 1 and 2 come up short.
+//   4. yt-dlp flat YouTube search: last resort (no player request, ~80MB).
+// Instagram has no free search left, and FxTwitter's search is switched off (only health-checked here).
+// None of this was tested from Koyeb's datacenter IP, so every source logs what it got: check /clog.
+const fs = require('fs');
+const { execFile } = require('child_process');
+const ytdlp = require('./ytdlp.js');
+const { tikwmSlot } = require('./downloadAny.js');
+
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36';
+const DAY = 864e5;
+const MAX_SECONDS = 180; // longer than this is an explainer, not a clip
+const enc = encodeURIComponent;
+const log = (...a) => console.log('[video]', ...a);
+
+// ---------- text helpers ----------
+const canon = (s) => String(s || '').normalize('NFKC').toLowerCase().replace(/[\u200b-\u200f\u2060\ufeff]/g, '').replace(/\s+/g, ' ').trim();
+const squash = (s) => canon(s).replace(/[^\p{L}\p{N}]/gu, '');
+const words = (q) => canon(q).split(' ').map(squash).filter((w) => w.length >= 3);
+const LEET = { 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 7: 't', '@': 'a', $: 's' };
+const deleet = (s) => s.replace(/[013457@$]/g, (c) => LEET[c]);
+
+// json_storage/video_blocklist.json: whole words, "stem*" matches anything starting with stem
+const BLOCK = (() => {
+  const list = JSON.parse(fs.readFileSync('src/discordBot/json_storage/video_blocklist.json')).words;
+  const alts = list.map((w) => {
+    const stem = w.endsWith('*');
+    const esc = (stem ? w.slice(0, -1) : w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s*');
+    return esc + (stem ? '[\\p{L}\\p{N}]*' : '');
+  });
+  return new RegExp(`(?<![\\p{L}\\p{N}])(?:${alts.join('|')})(?![\\p{L}\\p{N}])`, 'u');
+})();
+function blocked(text) {
+  const t = canon(text);
+  return BLOCK.test(t) || BLOCK.test(deleet(t));
+}
+
+// LIMC titles are explainer headlines ("The 2011 Jupiter Incident Is Terrifying"), so trim them to the meme
+function memeQuery(title) {
+  let q = canon(title).replace(/…|\.{3,}/g, ' ').replace(/[?!"“”]/g, '').replace(/\s*-\s*part\s*\d+$/, '').trim();
+  for (let prev; prev !== q;) {
+    prev = q;
+    q = q.replace(/^(the|what if it|what if|why|how|state of)\s+/, '').replace(/\s+(is terrifying|is back|has become a meme|explained|is everywhere|is taking over)$/, '').trim();
+  }
+  return q;
+}
+
+// ---------- ages straight from post ids (no extra request) ----------
+function ageOf(platform, id) {
+  try {
+    if (platform === 'tiktok') return (Date.now() - Number(BigInt(id) >> 32n) * 1000) / DAY;
+    if (platform === 'x') return (Date.now() - Number((BigInt(id) >> 22n) + 1288834974657n)) / DAY;
+  } catch { /* not a numeric id */ }
+  return null;
+}
+
+// one url -> a candidate, or null for sites /video can't post
+function fromUrl(url, extra = {}) {
+  let m;
+  if ((m = url.match(/tiktok\.com\/@([\w.-]+)\/video\/(\d{15,20})/))) {
+    return { platform: 'tiktok', id: m[2], author: m[1], url: `https://www.tiktok.com/@${m[1]}/video/${m[2]}`, ageDays: ageOf('tiktok', m[2]), ...extra };
+  }
+  if ((m = url.match(/(?:x|twitter)\.com\/(\w{1,15})\/status\/(\d{10,20})/))) {
+    return { platform: 'x', id: m[2], author: m[1], url: `https://x.com/${m[1]}/status/${m[2]}`, ageDays: ageOf('x', m[2]), ...extra };
+  }
+  if ((m = url.match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/)|youtu\.be\/)([\w-]{11})/))) {
+    return { platform: 'youtube', id: m[1], url: /\/shorts\//.test(url) ? `https://www.youtube.com/shorts/${m[1]}` : `https://youtu.be/${m[1]}`, ageDays: null, ...extra };
+  }
+  return null;
+}
+
+// ---------- http: node fetch, then curl if cloudflare challenges node (seen on 9GAG, maybe Koyeb) ----------
+const CHALLENGE = /just a moment|attention required|captcha|unusual traffic|are you a robot|verify you are human/i;
+const looksBlocked = (status, text) => [403, 429, 503].includes(status) || CHALLENGE.test(String(text).match(/<title[^>]*>([^<]*)/i)?.[1] || '');
+let curlMissing = false;
+
+function curl(url, { method = 'GET', body, headers = {} } = {}) {
+  const args = ['-s', '-L', '-m', '20', '-A', UA, '-X', method, '-w', '\n%{http_code}'];
+  for (const [k, v] of Object.entries(headers)) args.push('-H', `${k}: ${v}`);
+  if (body) args.push('--data-raw', body);
+  return new Promise((done, fail) => execFile('curl', [...args, url], { maxBuffer: 8 << 20, windowsHide: true }, (err, out = '') => {
+    if (err) return fail(err);
+    const cut = out.lastIndexOf('\n');
+    done({ status: Number(out.slice(cut + 1)), text: out.slice(0, cut) });
+  }));
+}
+
+async function get(url, opts = {}) {
+  const headers = { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9', ...opts.headers };
+  let res;
+  try {
+    const r = await fetch(url, { method: opts.method || 'GET', body: opts.body, headers, signal: AbortSignal.timeout(15000) });
+    res = { status: r.status, text: await r.text(), via: 'fetch' };
+  } catch (e) {
+    res = { status: 0, text: String(e.cause?.code || e.message), via: 'fetch' };
+  }
+  if (res.status && !looksBlocked(res.status, res.text)) return res;
+  if (curlMissing) return { ...res, blocked: true };
+  try {
+    const c = await curl(url, { ...opts, headers: { 'Accept-Language': headers['Accept-Language'], ...opts.headers } });
+    return { ...c, via: `curl (fetch got ${res.status})`, blocked: looksBlocked(c.status, c.text) };
+  } catch (e) {
+    if (e.code === 'ENOENT') { curlMissing = true; log('curl is not installed here, fetch only'); }
+    return { ...res, blocked: true };
+  }
+}
+
+// ---------- 1. Yahoo Video ----------
+const unhtml = (s) => s.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim();
+const seconds = (d) => (d ? d.split(':').reduce((n, p) => n * 60 + Number(p), 0) : null);
+
+async function yahooOnce(q, age) {
+  const url = `https://video.search.yahoo.com/search/video?p=${enc(q + ' tiktok')}${age ? '&vage=' + age : ''}`;
+  const r = await get(url, { headers: { Accept: 'text/html,application/xhtml+xml' } });
+  if (r.blocked || r.status !== 200) throw new Error(`yahoo ${r.status} ${r.blocked ? 'blocked ' : ''}via ${r.via}`);
+  const out = [];
+  for (const tile of r.text.split(/<li class="tile/).slice(1)) {
+    const ref = tile.match(/data-referenceurl="([^"]+)"/)?.[1];
+    if (!ref) continue;
+    const c = fromUrl(unhtml(ref), {
+      title: unhtml(tile.match(/tile-title[^>]*>([\s\S]*?)<\/p>/)?.[1] || ''),
+      duration: seconds(tile.match(/>(\d{1,2}:\d{2}(?::\d{2})?)</)?.[1]),
+      via: 'yahoo',
+    });
+    if (c) out.push(c);
+  }
+  const n = (p) => out.filter((c) => c.platform === p).length;
+  log(`yahoo${age ? ' ' + age : ''}: ${r.status} via ${r.via}, tiktok ${n('tiktok')} x ${n('x')} youtube ${n('youtube')}`);
+  return out;
+}
+
+async function yahoo(q) {
+  const week = await yahooOnce(q, 'week');
+  if (week.filter((c) => c.platform !== 'youtube').length >= 3) return week;
+  return [...week, ...(await yahooOnce(q, null))]; // new memes have enough; older/broad ones need the full index
+}
+
+// ---------- 2. tikwm hashtag chain ----------
+async function tikwm(path, body) {
+  await tikwmSlot();
+  const r = await get('https://www.tikwm.com/api/' + path, { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+  if (r.blocked) throw new Error(`tikwm ${path} ${r.status} blocked via ${r.via}`);
+  const j = JSON.parse(r.text);
+  if (j.code !== 0) throw new Error(`tikwm ${path} code ${j.code} ${j.msg || ''}`);
+  return { data: j.data, via: r.via };
+}
+
+// a tag named exactly like the prompt wins; then a new tag (19-digit id = snowflake, created in the
+// last 60 days) sharing a word; broad old tags like #meme only when every word is in them
+function pickHashtag(list, q) {
+  const want = squash(q);
+  const ws = words(q);
+  const tagAge = (id) => (String(id).length >= 19 ? ageOf('tiktok', id) : Infinity);
+  const exact = list.find((c) => squash(c.cha_name) === want);
+  if (exact) return exact;
+  const fresh = list.filter((c) => tagAge(c.id) <= 60 && ws.some((w) => squash(c.cha_name).includes(w)));
+  if (fresh.length) return fresh.sort((a, b) => b.view_count - a.view_count)[0];
+  return list.find((c) => ws.length && ws.every((w) => squash(c.cha_name).includes(w))) || null;
+}
+
+async function tikwmChain(q) {
+  const s = await tikwm('challenge/search', `keywords=${enc(q)}&count=10&cursor=0`);
+  const tag = pickHashtag(s.data?.challenge_list || [], q);
+  if (!tag) {
+    log(`tikwm: ${s.via}, no hashtag fits (${(s.data?.challenge_list || []).map((c) => '#' + c.cha_name).join(' ') || 'none'})`);
+    return [];
+  }
+  const p = await tikwm('challenge/posts', `challenge_id=${tag.id}&count=20&cursor=0`);
+  const vids = (p.data?.videos || []).filter((v) => !v.is_ad && !v.images?.length && v.play && v.duration > 0 && v.duration <= MAX_SECONDS);
+  log(`tikwm: ${p.via}, #${tag.cha_name} -> ${p.data?.videos?.length || 0} posts, ${vids.length} usable`);
+  return vids.map((v) => ({
+    platform: 'tiktok',
+    id: v.video_id,
+    author: v.author?.unique_id,
+    url: `https://www.tiktok.com/@${v.author?.unique_id}/video/${v.video_id}`,
+    title: v.title || '',
+    duration: v.duration,
+    ageDays: (Date.now() / 1000 - v.create_time) / 86400,
+    play: v.play, // direct mp4, signed: expires after some hours
+    size: v.size,
+    tagged: true, // relevant by construction
+    via: 'tikwm',
+  }));
+}
+
+// ---------- 3. You.com keyless (MCP over http, no key, 100/day per IP) ----------
+const YOU_DAILY_CAP = 50; // Koyeb's shared IP may share that 100 with other tenants
+let you = { day: '', used: 0 };
+
+async function youSearch(q) {
+  const today = new Date().toISOString().slice(0, 10);
+  if (you.day !== today) you = { day: today, used: 0 };
+  if (you.used >= YOU_DAILY_CAP) { log('you.com: daily cap reached, skipped'); return []; }
+  you.used++;
+  const EP = 'https://api.you.com/mcp/free';
+  let sid = null;
+  let id = 0;
+  const rpc = async (method, params, notify = false) => {
+    const r = await fetch(EP, {
+      method: 'POST',
+      signal: AbortSignal.timeout(20000),
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(sid ? { 'mcp-session-id': sid } : {}) },
+      body: JSON.stringify(notify ? { jsonrpc: '2.0', method, params } : { jsonrpc: '2.0', id: ++id, method, params }),
+    });
+    sid = r.headers.get('mcp-session-id') || sid;
+    const text = await r.text();
+    if (!r.ok && r.status !== 202) throw new Error(`you.com ${method} ${r.status} ${text.slice(0, 120)}`);
+    // the reply is server-sent events: one json per "data:" line, the one with "result" is ours
+    for (const line of text.split('\n')) {
+      if (!line.startsWith('data:')) continue;
+      const j = JSON.parse(line.slice(5));
+      if (j.error) throw new Error(`you.com ${method}: ${j.error.message}`);
+      if (j.result) return j.result;
+    }
+    return text.startsWith('{') ? JSON.parse(text).result : null;
+  };
+  await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'avy', version: '1' } });
+  await rpc('notifications/initialized', {}, true);
+  const res = await rpc('tools/call', { name: 'you-search', arguments: { query: `site:tiktok.com ${q}`, count: 20, safesearch: 'strict' } });
+  const web = JSON.parse(res?.content?.[0]?.text || '{}').results?.web || [];
+  const out = web.map((w) => fromUrl(w.url, { title: w.title || '', duration: null, via: 'you' })).filter((c) => c?.platform === 'tiktok');
+  log(`you.com: ${web.length} results, ${out.length} tiktoks (${you.used}/${YOU_DAILY_CAP} today)`);
+  return out;
+}
+
+// ---------- 4. YouTube via yt-dlp flat search ----------
+async function youtubeSearch(q) {
+  const j = JSON.parse(await ytdlp.run(['--flat-playlist', '-J', `ytsearch10:${q}`], { needMB: 120 }));
+  const out = (j.entries || []).map((e) => fromUrl(e.url || `https://youtu.be/${e.id}`, { title: e.title || '', duration: e.duration || null, author: e.channel || e.uploader, via: 'yt-dlp' })).filter(Boolean);
+  log(`yt-dlp: ${out.length} youtube results`);
+  return out;
+}
+
+// ---------- X: FxTwitter search is off (503) since before 2026-11-24; log the day it comes back ----------
+let xCheckedAt = 0;
+function checkXSearch(q) {
+  if (Date.now() - xCheckedAt < 6 * 3600e3) return;
+  xCheckedAt = Date.now();
+  fetch(`https://api.fxtwitter.com/2/search?q=${enc(q)}`, { headers: { 'User-Agent': 'avy-video' }, signal: AbortSignal.timeout(15000) })
+    .then((r) => log(r.status === 503 ? 'fxtwitter search still off (503)' : `fxtwitter search answered ${r.status}: x search might be back, wire it in!`))
+    .catch((e) => log('fxtwitter search check failed:', e.message));
+}
+
+// ---------- scoring and the random pick ----------
+const PLATFORM = { tiktok: 1, x: 0.9, youtube: 0.6 };
+function score(c, q) {
+  const a = c.ageDays;
+  const fresh = a == null ? 0.5 : a <= 1 ? 1 : a <= 3 ? 0.8 : a <= 7 ? 0.6 : a <= 30 ? 0.3 : 0.1;
+  const ws = words(q);
+  const t = squash(c.title);
+  const hits = ws.filter((w) => t.includes(w)).length;
+  const rel = c.tagged || (ws.length && hits === ws.length) ? 1 : hits ? 0.6 : 0.2;
+  const len = c.duration == null ? 0.8 : c.duration <= 60 ? 1 : 0.6;
+  return PLATFORM[c.platform] * fresh * rel * len;
+}
+
+// off-topic: none of the prompt's words in the title. yahoo's unfiltered search drops words it doesn't
+// know, so gibberish still comes back with 20 random tiktoks. hashtag-chain posts match by construction.
+const offTopic = (c, q) => { const ws = words(q); const t = squash(c.title); return !c.tagged && ws.length > 0 && !ws.some((w) => t.includes(w)); };
+const tooLong = (c) => c.duration > MAX_SECONDS;
+const usable = (c, q) => !tooLong(c) && !offTopic(c, q) && !blocked(`${c.title} ${c.author || ''}`);
+
+async function gather(q) {
+  const t0 = Date.now();
+  checkXSearch(q);
+  const named = { yahoo: yahoo(q), tikwm: tikwmChain(q) };
+  const settled = await Promise.allSettled(Object.values(named));
+  const pool = new Map();
+  const add = (list) => list.forEach((c) => { const k = `${c.platform}:${c.id}`; if (!pool.has(k) || c.play) pool.set(k, c); });
+  let failures = 0;
+  Object.keys(named).forEach((name, i) => {
+    if (settled[i].status === 'fulfilled') add(settled[i].value);
+    else { failures++; log(`${name} failed:`, settled[i].reason?.message || settled[i].reason); }
+  });
+  const count = (p) => [...pool.values()].filter((c) => c.platform === p && usable(c, q)).length;
+  if (count('tiktok') < 3) {
+    try { add(await youSearch(q)); } catch (e) { failures++; log('you.com failed:', e.message); }
+  }
+  if ([...pool.values()].filter((c) => usable(c, q)).length < 3) {
+    try { add(await youtubeSearch(q)); } catch (e) { failures++; log('yt-dlp search failed:', e.message); }
+  }
+  const all = [...pool.values()];
+  const ok = all.filter((c) => usable(c, q));
+  ok.forEach((c) => { c.score = score(c, q); });
+  const n = (fn) => all.filter(fn).length;
+  log(`"${q}": ${ok.length} usable of ${all.length} (${n(tooLong)} too long, ${n((c) => offTopic(c, q))} off-topic, ${n((c) => blocked(`${c.title} ${c.author || ''}`))} blocklisted) in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+  return { items: ok, allFailed: failures >= 3 && !all.length };
+}
+
+// cache per query: 3h, ~200 queries. signed mp4 urls inside may expire; /video falls back to a resolve.
+const CACHE_MS = 3 * 3600e3;
+const cache = new Map();
+
+// -> { items: up to `tries` candidates in the order to try, poolSize, socialFound, allFailed }
+async function find(q, { seen = new Set(), tries = 3 } = {}) {
+  const key = squash(q);
+  let hit = cache.get(key);
+  if (hit && Date.now() - hit.at > CACHE_MS) { cache.delete(key); hit = null; }
+  const unseen = (items) => items.filter((c) => !seen.has(`${c.platform}:${c.id}`));
+  if (!hit || !unseen(hit.items).length) {
+    const g = await gather(q);
+    if (g.allFailed) return { items: [], poolSize: 0, allFailed: true };
+    hit = { at: Date.now(), items: g.items };
+    cache.delete(key);
+    cache.set(key, hit);
+    if (cache.size > 200) cache.delete(cache.keys().next().value);
+  }
+  // everything here was already posted in this channel: allow repeats rather than nothing
+  let ranked = unseen(hit.items);
+  if (!ranked.length) ranked = hit.items.slice();
+  // youtube is only the fallback: leave it out while there are enough tiktoks / x posts
+  const social = ranked.filter((c) => c.platform !== 'youtube');
+  if (social.length >= 3) ranked = social;
+  ranked = ranked.sort((a, b) => b.score - a.score).slice(0, 12);
+  // weighted random without replacement: better scores come up more often, not always
+  const picks = [];
+  while (ranked.length && picks.length < tries) {
+    let r = Math.random() * ranked.reduce((s, c) => s + c.score, 0);
+    const i = Math.max(0, ranked.findIndex((c) => (r -= c.score) <= 0));
+    picks.push(ranked.splice(i, 1)[0]);
+  }
+  return { items: picks, poolSize: hit.items.length, socialFound: hit.items.some((c) => c.platform !== 'youtube') };
+}
+
+module.exports = { find, blocked, memeQuery, canon };
