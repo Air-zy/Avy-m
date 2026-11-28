@@ -13,5 +13,6 @@ const drawClient = new GradioClient({
 });
 
 module.exports = {
-    drawClient
+    drawClient,
+    carousel,
 };

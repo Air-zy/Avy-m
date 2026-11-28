@@ -31,10 +31,10 @@ class GradioClient {
     // `event: error` with a null body -- the reason never leaves the server. The queue
     // protocol underneath it carries the real message, so this speaks that instead.
     // Costs one /config fetch, once, to turn the api_name into the fn_index it wants.
-    async resolveFn() {
+    async resolveFn(signal) {
         if (this.fn) return this.fn;
 
-        const res = await fetch(`${this.baseUrl}/config`, { headers: this.buildHeaders() });
+        const res = await fetch(`${this.baseUrl}/config`, { headers: this.buildHeaders(), signal });
         await this.checkRunning(res);
         if (!res.ok) throw new Error(`config ${res.status} ${res.statusText}`);
 
@@ -62,8 +62,9 @@ class GradioClient {
         throw new Error(`space ${id || this.baseUrl} isn't running: ${why}`);
     }
 
-    async generate(data) {
-        const fn = await this.resolveFn();
+    // signal: optional AbortSignal, so a Space stuck in its queue can't hold a command forever
+    async generate(data, { signal } = {}) {
+        const fn = await this.resolveFn(signal);
         const sessionHash = Math.random().toString(36).slice(2);
 
         const join = await fetch(`${this.baseUrl}/gradio_api/queue/join`, {
@@ -76,6 +77,7 @@ class GradioClient {
                 trigger_id: fn.triggerId,
                 session_hash: sessionHash,
             }),
+            signal,
         });
 
         await this.checkRunning(join);
@@ -84,13 +86,13 @@ class GradioClient {
         }
 
         const { event_id } = await join.json();
-        return this.readStream(sessionHash, event_id);
+        return this.readStream(sessionHash, event_id, signal);
     }
 
-    async readStream(sessionHash, eventId) {
+    async readStream(sessionHash, eventId, signal) {
         const res = await fetch(
             `${this.baseUrl}/gradio_api/queue/data?session_hash=${sessionHash}`,
-            { headers: this.buildHeaders() }
+            { headers: this.buildHeaders(), signal }
         );
 
         await this.checkRunning(res);

@@ -49,7 +49,8 @@ client.on('interactionCreate', async (interaction) => {
   if (!interaction.isCommand()) return;
   const commandName = interaction.commandName;
   try {
-    const command = require(`./interactions/${commandName}.js`);
+    // right-click (context menu) commands have names like "Remove background" -> remove_background.js
+    const command = require(`./interactions/${commandName.toLowerCase().replace(/ /g, '_')}.js`);
     if (command && typeof command === 'function') {
       await command(interaction, client);
     } else {
