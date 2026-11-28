@@ -103,14 +103,15 @@ function clientFor(s) {
   return clients.get(key);
 }
 
-// -> a gradio FileData (.url) for image tools, a string for text tools
-async function callTool(tool, img) {
+// -> a gradio FileData (.url) for image tools, a string for text tools.
+// extra goes to each Space's data(), e.g. the prompt for /restyle.
+async function callTool(tool, img, extra) {
   const deadline = Date.now() + DEADLINE;
   let lastErr;
   for (const s of tool.spaces) {
     const client = clientFor(s);
     try {
-      const out = await client.generate(s.data(img), { signal: AbortSignal.timeout(Math.max(1000, deadline - Date.now())) });
+      const out = await client.generate(s.data(img, extra), { signal: AbortSignal.timeout(Math.max(1000, deadline - Date.now())) });
       const result = s.out(out);
       if (tool.text ? typeof result !== "string" : !result?.url) throw new Error("the space returned nothing");
       return result;
@@ -118,17 +119,68 @@ async function callTool(tool, img) {
       lastErr = e;
       client.fn = null; // the Space may have restarted with new endpoint ids, so look them up again next time
       console.warn(`[imageTools] ${s.url}/${s.api} failed:`, e.message);
-      if (Date.now() >= deadline) break;
+      // a Space's content filter said no: don't shop the request around to one without a filter
+      if (BLOCKED.test(e.message) || Date.now() >= deadline) break;
     }
   }
   throw lastErr;
 }
 
+const BLOCKED = /content filter/i;
+
 function friendly(e) {
   const m = String(e?.message || e);
+  if (BLOCKED.test(m)) return "the ai's content filter said nope to that one";
   if (/quota|runs limit/i.test(m)) return "out of gpu juice for now, try again later";
   if (e?.name === "TimeoutError") return "the ai took too long, try again later";
   return "something broke sorry!\n" + m.slice(0, 300);
+}
+
+// No pings: prompts and captions are user-controlled or model-made text.
+const quiet = { allowedMentions: { parse: [] } };
+
+// Replaces the "working..." reply with the result: text, or the image fetched from the Space.
+async function post(interaction, tool, result, footer) {
+  if (tool.text) {
+    const text = result.trim() || tool.empty || "no idea tbh";
+    if (text.length <= 1900) {
+      await interaction.editReply({ ...quiet, content: `${text}\n${footer}` });
+    } else { // long transcripts go in a file instead of being cut off
+      await interaction.editReply({ ...quiet, content: `${text.slice(0, 300)}...\n${footer}`, files: [{ attachment: Buffer.from(text), name: `${tool.file || "text"}.txt` }] });
+    }
+    return;
+  }
+
+  const limit = interaction.attachmentSizeLimit || FALLBACK_LIMIT;
+  const [buf, failed] = await fetchMedia(result.url, limit);
+  if (!buf) {
+    await interaction.editReply({
+      ...quiet,
+      content: typeof failed === "number"
+        ? `too big for discord (${(failed / 1048576).toFixed(1)}MB), grab it before it expires:\n${result.url}`
+        : "couldn't download the result: " + String(failed).slice(0, 200),
+    });
+    return;
+  }
+  // no fixed ext (audio can come back as mp3 or wav): take the Space's
+  const ext = tool.ext || result.url.match(/\.(\w{2,4})$/)?.[1] || "bin";
+  const stamp = /^(png|jpe?g|webp|gif)$/i.test(ext) ? imgnamewatermark : "";
+  await interaction.editReply({
+    ...quiet,
+    content: footer,
+    files: [{ attachment: buf, name: `${tool.file}${stamp}.${ext}` }],
+  });
+}
+
+// reply "working...", run the tool, post what came back (or a readable error)
+async function work(interaction, tool, img, extra, footer, label) {
+  await interaction.reply({ ...quiet, content: tool.busy });
+  try {
+    await post(interaction, tool, await callTool(tool, img, extra), footer);
+  } catch (e) {
+    console.error(`[imageTools] ${label} failed:`, e);
+    await interaction.editReply({ ...quiet, content: tool.explain?.(e) || friendly(e) }).catch(() => {});
+  }
 }
 
 async function run(interaction, key) {
@@ -140,33 +192,7 @@ async function run(interaction, key) {
   const nope = tool.check?.(img);
   if (nope) return interaction.reply({ content: nope, ephemeral: true });
 
-  await interaction.reply({ content: tool.busy });
-  const from = `-# ${msg.url}`;
-  try {
-    const result = await callTool(tool, img);
-    if (tool.text) {
-      await interaction.editReply({ content: `${result.trim().slice(0, 1900) || "no idea tbh"}\n${from}` });
-      return;
-    }
-
-    const limit = interaction.attachmentSizeLimit || FALLBACK_LIMIT;
-    const [buf, failed] = await fetchMedia(result.url, limit);
-    if (!buf) {
-      await interaction.editReply({
-        content: typeof failed === "number"
-          ? `too big for discord (${(failed / 1048576).toFixed(1)}MB), grab it before it expires:\n${result.url}`
-          : "couldn't download the result: " + String(failed).slice(0, 200),
-      });
-      return;
-    }
-    await interaction.editReply({
-      content: from,
-      files: [{ attachment: buf, name: `${tool.file}${imgnamewatermark}.${tool.ext}` }],
-    });
-  } catch (e) {
-    console.error(`[imageTools] ${key} failed:`, e);
-    await interaction.editReply({ content: friendly(e) }).catch(() => {});
-  }
+  await work(interaction, tool, img, undefined, `-# ${msg.url}`, key);
 }
 
-module.exports = { run, findImage, TOOLS };
+module.exports = { run, work, findImage, fileData, TOOLS };

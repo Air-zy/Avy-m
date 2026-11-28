@@ -35,6 +35,9 @@ client.on('ready', async () => {
   setTimeout(() => require('./modules/ytdlp.js').ensure().catch(() => {}), 60000);
 
   const commands = JSON.parse(fs.readFileSync('src/discordBot/json_storage/discordCmds.json'));
+  // /restyle's style choices come from the presets, so the list lives in one place
+  const { styleChoices } = require('./modules/restyle.js');
+  commands.find(c => c.name === 'restyle').options.find(o => o.name === 'style').choices = styleChoices();
   const rest = new REST({ version: '10' }).setToken(
     envDecrypt(process.env.avyKey, process.env.dToken)
   );
@@ -46,6 +49,28 @@ client.on('ready', async () => {
 })
 
 client.on('interactionCreate', async (interaction) => {
+  // dropdowns and pop-up forms: custom_id "restyle:<key>" goes to interactions/restyle.js's .component
+  if (interaction.isStringSelectMenu() || interaction.isModalSubmit()) {
+    const name = interaction.customId.split(':')[0];
+    if (!/^[a-z_]+$/.test(name)) return;
+    try {
+      await require(`./interactions/${name}.js`).component?.(interaction, client);
+    } catch (error) {
+      console.warn(`[DISCORD INTER] component ${interaction.customId} failed:`, error);
+    }
+    return;
+  }
+
+  // option suggestions as you type (/say's voice picker): the command file's .autocomplete
+  if (interaction.isAutocomplete()) {
+    try {
+      await require(`./interactions/${interaction.commandName}.js`).autocomplete?.(interaction);
+    } catch (error) {
+      console.warn(`[DISCORD INTER] autocomplete for ${interaction.commandName} failed:`, error);
+    }
+    return;
+  }
+
   if (!interaction.isCommand()) return;
   const commandName = interaction.commandName;
   try {

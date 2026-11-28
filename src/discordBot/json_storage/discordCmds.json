@@ -62,5 +62,89 @@
     "type": 3,
     "integration_types": [0, 1],
     "contexts": [0, 1, 2]
+  },
+  {
+    "name": "restyle",
+    "description": "turn a pic into a different style",
+    "integration_types": [0, 1],
+    "contexts": [0, 1, 2],
+    "options": [
+      {
+        "name": "image",
+        "description": "the pic",
+        "type": 11,
+        "required": true
+      },
+      {
+        "name": "style",
+        "description": "pick a look",
+        "type": 3,
+        "required": false
+      },
+      {
+        "name": "prompt",
+        "description": "or say what to change",
+        "type": 3,
+        "required": false,
+        "max_length": 400
+      }
+    ]
+  },
+  {
+    "name": "Restyle",
+    "type": 3,
+    "integration_types": [0, 1],
+    "contexts": [0, 1, 2]
+  },
+  {
+    "name": "say",
+    "description": "avy reads it out loud",
+    "integration_types": [0, 1],
+    "contexts": [0, 1, 2],
+    "options": [
+      {
+        "name": "text",
+        "description": "what to say",
+        "type": 3,
+        "required": true,
+        "max_length": 1000
+      },
+      {
+        "name": "voice",
+        "description": "pick a voice (300+, type to search)",
+        "type": 3,
+        "required": false,
+        "autocomplete": true
+      },
+      {
+        "name": "vibe",
+        "description": "or describe a voice, like \"old pirate, gravelly\"",
+        "type": 3,
+        "required": false,
+        "max_length": 300
+      },
+      {
+        "name": "speed",
+        "description": "-50 to 50 (%)",
+        "type": 4,
+        "required": false,
+        "min_value": -50,
+        "max_value": 50
+      },
+      {
+        "name": "pitch",
+        "description": "-20 to 20",
+        "type": 4,
+        "required": false,
+        "min_value": -20,
+        "max_value": 20
+      }
+    ]
+  },
+  {
+    "name": "Transcribe",
+    "type": 3,
+    "integration_types": [0, 1],
+    "contexts": [0, 1, 2]
   }
 ]
