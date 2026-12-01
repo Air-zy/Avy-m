@@ -56,25 +56,13 @@ const fixer = (c) => (c.platform === 'tiktok' ? `https://tnktok.com/@${c.author}
 const asFile = (c, buf, from) => ({ content: footer(c, { link: true }), files: [new AttachmentBuilder(buf, { name: `${c.platform}_${c.id}.mp4` })], how: `attached ${(buf.length / 1048576).toFixed(1)}MB from ${from}` });
 const asLink = (c, why) => ({ content: `${fixer(c)}\n${footer(c)}`, how: `fixer link (${why})` });
 
-async function download(url, alt, cap) {
-  let [buf, failed] = await fetchMedia(url, cap);
-  if (!buf && alt) [buf, failed] = await fetchMedia(alt, cap);
-  return [buf, failed];
-}
-
 const DISCORDBOT = 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)';
 
 // tikwm is blocked from Koyeb (403, 2026-11-28), so tiktoks come through the fixers' own downloads:
 // tnktok's /generate/video/<id>.mp4 redirects to a freshly signed tiktok cdn mp4 and 404s for deleted
-// posts; kktiktok sends Discordbot straight to the mp4. tikwm is only the last try, when it isn't blocked.
+// posts; kktiktok sends Discordbot straight to the mp4. tikwm (via resolve) is only the last try:
+// downloadAny skips it for 30 min after a 403, and then this posts a fixer link.
 async function prepareTiktok(c, cap) {
-  if (c.size > cap) return asLink(c, 'too big to attach');
-  if (c.play) {
-    const [buf, failed] = await download(c.play, null, cap);
-    if (buf) return asFile(c, buf, 'tikwm');
-    log(`tikwm mp4 for ${c.id} failed (${failed})`); // signed url expired, or the cdn refuses this box
-  }
-
   let [buf, failed] = await fetchMedia(`https://tnktok.com/generate/video/${c.id}.mp4`, cap);
   if (buf) return asFile(c, buf, 'tnktok');
   if (typeof failed === 'number') return asLink(c, 'too big to attach');
@@ -86,7 +74,6 @@ async function prepareTiktok(c, cap) {
   if (typeof failed === 'number') return asLink(c, 'too big to attach');
   log(`kktiktok download for ${c.id} failed (${String(failed).slice(0, 100)})`);
 
-  if (search.tikwmDown()) return asLink(c, 'every download failed');
   return viaResolve(c, cap);
 }
 
@@ -99,10 +86,9 @@ async function prepare(c, cap) {
 
 // tikwm (tiktok) / fxtwitter (x) through downloadAny, the same resolvers /tomp4 uses
 async function viaResolve(c, cap) {
-  const postUrl = c.platform === 'x' ? `https://x.com/i/status/${c.id}` : c.url;
   let found;
   try {
-    found = await withTimeout(resolve(postUrl, { limit: cap, noYtdlp: true }), 15000);
+    found = await withTimeout(resolve(c.url, { limit: cap, noYtdlp: true }), 15000);
   } catch (e) {
     // tikwm/fxtwitter answered that the post is gone: skip it. no answer at all: tiktok can still go out as a
     // fixer link (discord fetches that, not us); x can't, because without fxtwitter we can't see its nsfw flag.
@@ -113,7 +99,8 @@ async function viaResolve(c, cap) {
   if (found.items.some((i) => i.sensitive)) { log(`x ${c.id} is marked sensitive, skipped`); return null; }
   const v = found.items.find((i) => i.kind === 'video');
   if (!v) { log(`${c.platform} ${c.id} has no video (slideshow / photos), skipped`); return null; }
-  const [buf, failed] = await download(v.url, v.alt, cap);
+  let [buf, failed] = await fetchMedia(v.url, cap);
+  if (!buf && v.alt) [buf, failed] = await fetchMedia(v.alt, cap);
   if (buf) return asFile(c, buf, found.source);
   return asLink(c, typeof failed === 'number' ? 'too big to attach' : `download failed: ${String(failed).slice(0, 80)}`);
 }

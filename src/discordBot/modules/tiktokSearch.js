@@ -13,7 +13,6 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 // copied from Chrome's own search request (2026-12-01), sorted like the web app sends them
 const AB_VERSIONS = '77713254,70508271,73720540,76403724,77400792,77410700,77494092,77514875,77544854,77596707,77626767,77629763,77633033,77643189,77648628,77649867,77650215,77658680,77674413,77683058,77700717,77706382,77706754,77706814,77722247,77761443,77773718,77778838,77788668,70405643,71057832,71200802,73171280,73208420,74276218,74844724,75330961,77784175';
 const SEARCH_CODE = '{"tiktok":{"client_params_x":{"search_engine":{"ies_mt_user_live_video_card_use_libra":1,"mt_search_general_user_live_card":1}},"search_server":{}}}';
-const MAX_SECONDS = 180;
 const log = (...a) => console.log('[video]', ...a);
 
 // ---------- session: cookie jar (msToken rotates on every reply) + device ids from the page ----------
@@ -22,25 +21,20 @@ let ids = null; // { deviceId, odinId, webIdTime, region, at }
 let downUntil = 0;
 let empties = 0;
 
+// "name=value" into the jar; empty values (cookie deletions) are ignored
+function setPair(p) {
+  const i = p.indexOf('=');
+  if (i > 0 && p.slice(i + 1).trim()) jar[p.slice(0, i).trim()] = p.slice(i + 1).trim();
+}
 function loadJar() {
   if (jar) return jar;
-  const raw = envDecrypt(process.env.avyPublicClusterKey, process.env.ttwid || '');
   jar = {};
-  for (const p of String(raw).replace(/^"|"$/g, '').split(';')) {
-    const i = p.indexOf('=');
-    if (i > 0) jar[p.slice(0, i).trim()] = p.slice(i + 1).trim();
-  }
+  String(envDecrypt(process.env.avyPublicClusterKey, process.env.ttwid || '')).replace(/^"|"$/g, '').split(';').forEach(setPair);
   if (!jar.sessionid && !jar.sid_tt) log('tiktok search: env ttwid has no sessionid, logged-out search gets cut off fast');
   return jar;
 }
 const cookieHeader = () => Object.entries(jar).map(([k, v]) => `${k}=${v}`).join('; ');
-function keepCookies(res) {
-  for (const c of res.headers.getSetCookie?.() || []) {
-    const first = c.split(';', 1)[0];
-    const i = first.indexOf('=');
-    if (i > 0 && first.slice(i + 1)) jar[first.slice(0, i).trim()] = first.slice(i + 1).trim();
-  }
-}
+const keepCookies = (res) => (res.headers.getSetCookie?.() || []).forEach((c) => setPair(c.split(';', 1)[0]));
 
 async function identity() {
   if (ids && Date.now() - ids.at < 6 * 3600e3) return ids;
@@ -72,10 +66,11 @@ function params(keyword, id) {
   }).map(([k, v]) => [k, strictEncode(v)]);
 }
 // encode like the web app (browser_version came as "5.0%20%28Windows..."): plain encodeURIComponent leaves
-// !'()* alone, and a raw ' in the keyword made tiktok refuse the search ("you're walking down a hallway")
+// !'()* alone, and a raw ' in the keyword made tiktok refuse the search ("you're walking down a hallway").
+// this works because the signer's own encodeQuery passes % sequences through untouched.
 const strictEncode = (v) => encodeURIComponent(v).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
 
-// -> candidates shaped like videoSearch.js's (with likes/shares already in, so tnktok stats skip them)
+// -> [{ url, ...fields }] for videoSearch.js's fromUrl (likes/shares already in, so tnktok stats skip them)
 async function search(q) {
   if (Date.now() < downUntil) { log('tiktok search: skipped (cut off recently)'); return []; }
   if (!process.env.ttwid) { log('tiktok search: no env ttwid, skipped'); return []; }
@@ -102,23 +97,18 @@ async function search(q) {
     throw new Error(`tiktok search refused (http ${r.status}, ${verify ? 'captcha' : 'empty'}${empties >= 2 ? ', skipping it for 30 min' : ''})`);
   }
   empties = 0;
-  const items = (list || []).filter((it) => !it.isAd && !it.imagePost && it.video?.duration > 0 && it.video.duration <= MAX_SECONDS);
-  log(`tiktok search: ${list?.length || 0} results, ${items.length} usable, ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+  const items = (list || []).filter((it) => !it.isAd && !it.imagePost && it.video?.duration > 0);
+  log(`tiktok search: ${list?.length || 0} results, ${items.length} videos, ${((Date.now() - t0) / 1000).toFixed(1)}s`);
   return items.map((it, rank) => ({
-    rank, // tiktok's own order: videoSearch.js boosts the top ones most
-    platform: 'tiktok',
-    id: it.id,
-    author: it.author?.uniqueId,
     url: `https://www.tiktok.com/@${it.author?.uniqueId}/video/${it.id}`,
     title: it.desc || '',
     desc: (it.contents || []).map((c) => c.desc).join(' '), // carousel / long captions
     duration: it.video.duration,
-    ageDays: (Date.now() / 1000 - it.createTime) / 86400,
     views: it.stats?.playCount ?? null,
     likes: it.stats?.diggCount ?? null,
-    comments: it.stats?.commentCount ?? null,
     shares: it.stats?.shareCount ?? null,
-    searched: true, // tiktok's own search picked it, so trust it a bit even without the words in the caption
+    relFloor: 0.5, // tiktok's own search picked it, so it counts as half a match even without the words
+    boost: 2 - Math.min(rank, 11) / 22, // and knows relevance better than word matching: 2x for #1 .. 1.5x for #12
     via: 'tiktok search',
   }));
 }

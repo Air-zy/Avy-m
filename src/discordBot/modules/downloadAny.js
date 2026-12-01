@@ -105,8 +105,9 @@ async function instagram(u) {
 }
 
 // ---------- TikTok: tikwm, videos and photo slideshows (free tier: ~1 request/second) ----------
-// every tikwm call (this resolver and /video's hashtag search) waits for its own slot 1.1s apart
+// calls wait for their own slot 1.1s apart. Koyeb's IP gets 403s (2026-11-28), so after one, skip tikwm for 30 min
 let tikwmNext = 0;
+let tikwmDownUntil = 0;
 async function tikwmSlot() {
   const at = Math.max(Date.now(), tikwmNext);
   tikwmNext = at + 1100;
@@ -115,8 +116,13 @@ async function tikwmSlot() {
 
 async function tiktok(u) {
   if (!/\/(video|photo)\/\d+/.test(u.pathname)) throw new UserError('that tiktok link is dead or not a post', { final: true });
+  if (Date.now() < tikwmDownUntil) throw new UserError('tiktok: tikwm not answering (blocked recently)');
   await tikwmSlot();
   const r = await fetch('https://www.tikwm.com/api/?hd=1&url=' + encodeURIComponent(u.href), { headers: { 'User-Agent': UA }, signal: T(25000) });
+  if (r.status === 403 || r.status === 429) {
+    tikwmDownUntil = Date.now() + 30 * 60e3;
+    throw new UserError(`tiktok: tikwm not answering (${r.status}), skipping it for 30 min`);
+  }
   const j = await r.json().catch(() => null);
   if (!j || j.code !== 0) throw new UserError('tiktok: ' + (j?.msg || 'no answer'));
   const d = j.data;
@@ -247,4 +253,4 @@ async function resolve(text, { limit = 10 << 20, noYtdlp = false } = {}) {
   return { source, items: items.slice(0, 10) }; // discord: 10 attachments per message
 }
 
-module.exports = { resolve, UserError, normalize, tikwmSlot };
+module.exports = { resolve, UserError, normalize, UA };
