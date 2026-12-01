@@ -331,7 +331,9 @@ function score(c) {
   const a = c.ageDays;
   const fresh = a == null ? 0.8 : a <= 7 ? 1 : a <= 30 ? 0.85 : a <= 365 ? 0.7 : 0.55;
   const len = c.duration == null ? 0.9 : c.duration <= 60 ? 1 : 0.75;
-  return PLATFORM[c.platform] * c.rel * pop * liked(c) * fresh * len;
+  // tiktok's own search knows relevance better than word matching: 2x for its #1, down to 1.5x for #12
+  const searched = c.searched ? 2 - Math.min(c.rank ?? 11, 11) / 22 : 1;
+  return PLATFORM[c.platform] * c.rel * pop * liked(c) * fresh * len * searched;
 }
 
 const tooLong = (c) => c.duration > MAX_SECONDS;

@@ -104,7 +104,8 @@ async function search(q) {
   empties = 0;
   const items = (list || []).filter((it) => !it.isAd && !it.imagePost && it.video?.duration > 0 && it.video.duration <= MAX_SECONDS);
   log(`tiktok search: ${list?.length || 0} results, ${items.length} usable, ${((Date.now() - t0) / 1000).toFixed(1)}s`);
-  return items.map((it) => ({
+  return items.map((it, rank) => ({
+    rank, // tiktok's own order: videoSearch.js boosts the top ones most
     platform: 'tiktok',
     id: it.id,
     author: it.author?.uniqueId,
