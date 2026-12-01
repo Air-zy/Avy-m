@@ -1,17 +1,19 @@
 // /video's search side: prompt -> a pool of short-video candidates -> a few random picks to try.
 // Researched 2026-11-28 (reports/Video search command for Avy.md, gitignored). Free sources only:
+//   0. TikTok's own search (tiktokSearch.js, 2026-12-01): 12 relevance-ranked TikToks with likes and shares.
+//      Needs the logged-in cookie in env ttwid; after two refusals in a row it sits out for 30 min.
 //   1. Yahoo Video (Bing's video index): TikToks with view counts, a few X posts, lots of YouTube.
 //      Two requests: past week + all time.
 //   2. tikwm keyword -> hashtag -> videos: direct TikTok mp4s, fresh when the meme has its own new tag.
-//   3. You.com keyless search (100/day): more TikTok links when 1 and 2 come up short.
+//   3. You.com keyless search (100/day): more TikTok links when 0-2 come up short.
 //   4. yt-dlp flat YouTube search: last resort (no player request, ~80MB).
-// Then the best TikToks get real likes/shares from tnktok, so the ranking can tell bangers from filler.
-// TikTok's own search is out: signed requests from anything but a real browser come back empty (2026-12-01).
+// Then the best TikToks without stats get real likes/shares from tnktok, so the ranking can tell bangers from filler.
 // Instagram has no free search left, and FxTwitter's search is switched off (only health-checked here).
 // None of this was tested from Koyeb's datacenter IP, so every source logs what it got: check /clog.
 const { execFile } = require('child_process');
 const ytdlp = require('./ytdlp.js');
 const { tikwmSlot } = require('./downloadAny.js');
+const tiktokSearch = require('./tiktokSearch.js');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36';
 const DAY = 864e5;
@@ -339,14 +341,17 @@ const usable = (c) => !tooLong(c) && c.rel > 0;
 async function gather(q) {
   const t0 = Date.now();
   checkXSearch(q);
-  const named = { yahoo: yahoo(q), tikwm: tikwmChain(q) };
+  const named = { tiktok: tiktokSearch.search(q), yahoo: yahoo(q), tikwm: tikwmChain(q) };
   const settled = await Promise.allSettled(Object.values(named));
   const pool = new Map();
   const add = (list) => list.forEach((c) => {
     const k = `${c.platform}:${c.id}`;
-    if (pool.has(k) && !c.play) return;
-    c.rel = c.tagged ? 1 : relevance(`${c.title} ${c.desc || ''}`, q); // hashtag-chain posts match by construction
-    pool.set(k, c);
+    const old = pool.get(k);
+    if (old && !c.play) return;
+    const rel = relevance(`${c.title} ${c.desc || ''}`, q);
+    // hashtag-chain posts match by construction; tiktok's own search counts as at least half a match
+    c.rel = c.tagged ? 1 : c.searched ? Math.max(0.5, rel) : rel;
+    pool.set(k, old ? { ...old, ...c } : c); // tikwm's mp4 keeps tiktok search's likes
   });
   let failures = 0;
   Object.keys(named).forEach((name, i) => {
