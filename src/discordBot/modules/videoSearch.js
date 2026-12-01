@@ -5,6 +5,8 @@
 //   2. tikwm keyword -> hashtag -> videos: direct TikTok mp4s, fresh when the meme has its own new tag.
 //   3. You.com keyless search (100/day): more TikTok links when 1 and 2 come up short.
 //   4. yt-dlp flat YouTube search: last resort (no player request, ~80MB).
+// Then the best TikToks get real likes/shares from tnktok, so the ranking can tell bangers from filler.
+// TikTok's own search is out: signed requests from anything but a real browser come back empty (2026-12-01).
 // Instagram has no free search left, and FxTwitter's search is switched off (only health-checked here).
 // None of this was tested from Koyeb's datacenter IP, so every source logs what it got: check /clog.
 const { execFile } = require('child_process');
@@ -245,6 +247,49 @@ function checkXSearch(q) {
     .catch((e) => log('fxtwitter search check failed:', e.message));
 }
 
+// ---------- tnktok stats: likes / comments / shares for tiktoks (fxTikTok's mastodon-style api) ----------
+// yahoo only has views, and lots of 100K-view clips are reuploads nobody liked: the 2026-12-01 test pool went
+// from 0.1% to 38% likes per view. tnktok also says when a clip is gone or age-restricted (it can't download those).
+const STATS_TOP = 24; // find() shows the top 12 after rescoring, so check twice that many
+const STATS_PARALLEL = 6;
+const STATS_BUDGET_MS = 5000;
+let statsDownUntil = 0;
+
+async function tnktokStats(id, ms) {
+  const r = await fetch(`https://tnktok.com/api/v1/statuses/${id}`, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(ms) });
+  if (r.status !== 200) throw new Error(`http ${r.status}`);
+  const j = await r.json();
+  if (j.error) return { gone: j.error }; // "Could not find video data", "Age-restricted video"
+  const c = String(j.content || ''); // "<b>❤️ 11.5K 💬 52 🔁 5.1K</b>"
+  const n = (icon) => viewCount(c.match(new RegExp(`${icon}\\s*([\\d.,]+[KMB]?)`))?.[1]);
+  return { likes: n('❤️'), comments: n('💬'), shares: n('🔁'), duration: j.media_attachments?.[0]?.meta?.original?.duration ?? null };
+}
+
+async function addStats(items) {
+  if (Date.now() < statsDownUntil) { log('tnktok stats: skipped (down recently)'); return; }
+  const todo = items.filter((c) => c.platform === 'tiktok' && c.likes == null).sort((a, b) => b.score - a.score).slice(0, STATS_TOP);
+  if (!todo.length) return;
+  const t0 = Date.now();
+  const until = t0 + STATS_BUDGET_MS;
+  const tally = { got: 0, gone: 0, failed: 0 };
+  const queue = todo.slice();
+  await Promise.all(Array.from({ length: STATS_PARALLEL }, async () => {
+    for (let c; Date.now() < until - 500 && (c = queue.shift());) {
+      try {
+        const s = await tnktokStats(c.id, until - Date.now());
+        if (s.gone) { c.gone = s.gone; tally.gone++; continue; }
+        Object.assign(c, { likes: s.likes, comments: s.comments, shares: s.shares });
+        if (c.duration == null) c.duration = s.duration;
+        tally.got++;
+      } catch { tally.failed++; }
+    }
+  }));
+  if (!tally.got && tally.failed >= 3) statsDownUntil = Date.now() + 10 * 60e3;
+  log(`tnktok stats: ${tally.got}/${todo.length} in ${((Date.now() - t0) / 1000).toFixed(1)}s`
+    + `${tally.gone ? `, ${tally.gone} gone or age-restricted` : ''}${tally.failed ? `, ${tally.failed} failed` : ''}`
+    + `${queue.length ? `, ${queue.length} out of time` : ''}${Date.now() < statsDownUntil ? ', skipping tnktok stats for 10 min' : ''}`);
+}
+
 // ---------- relevance: how much of the prompt a post's title + caption has ----------
 const STOP = new Set('a an and are as at be by for from i in is it me my of on or the this to vs with you your'.split(' '));
 // @handles keep their dots in one piece, or "@_flora.np" would count as the word "np"
@@ -266,15 +311,25 @@ function relevance(text, q) {
 }
 
 // ---------- scoring and the random pick ----------
-// views matter most (log scale: 1K 0.25, 10K 0.5, 100K 0.75, 1M+ 1), then how much of the prompt matches.
+// views (log scale: 1K 0.25, 10K 0.5, 100K 0.75, 1M+ 1) x how much people liked it x how much of the prompt matches.
 // new clips only get a small edge, so a viral one from last month beats a 50-view one from today.
 const PLATFORM = { tiktok: 1, x: 0.9, youtube: 0.6 };
+// (likes + 3x shares) per view, against the test pool's median of 0.18: p10 0.04 -> 0.5x, p90 0.41 -> 1.5x.
+// 2000 made-up median views pull small clips toward 1x, so 40 likes from 100 friends isn't a banger.
+const LIKED_MEDIAN = 0.18;
+const LIKED_PRIOR = 2000;
+function liked(c) {
+  if (c.likes == null || !c.views) return 1;
+  const q = (c.likes + 3 * (c.shares || 0) + LIKED_MEDIAN * LIKED_PRIOR) / (c.views + LIKED_PRIOR);
+  return Math.min(1.6, Math.max(0.2, Math.sqrt(q / LIKED_MEDIAN)));
+}
 function score(c) {
-  const pop = c.views == null ? 0.3 : Math.min(1, Math.max(0.05, (Math.log10(c.views + 1) - 2) / 4));
+  const views = c.views ?? (c.likes != null ? c.likes / LIKED_MEDIAN : null); // you.com hits have no views
+  const pop = views == null ? 0.3 : Math.min(1, Math.max(0.05, (Math.log10(views + 1) - 2) / 4));
   const a = c.ageDays;
   const fresh = a == null ? 0.8 : a <= 7 ? 1 : a <= 30 ? 0.85 : a <= 365 ? 0.7 : 0.55;
   const len = c.duration == null ? 0.9 : c.duration <= 60 ? 1 : 0.75;
-  return PLATFORM[c.platform] * c.rel * pop * fresh * len;
+  return PLATFORM[c.platform] * c.rel * pop * liked(c) * fresh * len;
 }
 
 const tooLong = (c) => c.duration > MAX_SECONDS;
@@ -310,10 +365,13 @@ async function gather(q) {
   // keep only posts with every word when there are enough of them, else at least half the words
   const enough = (bar) => fine.filter((c) => c.rel >= bar).length >= 3;
   const bar = enough(1) ? 1 : enough(0.5) ? 0.5 : 0.01;
-  const ok = fine.filter((c) => c.rel >= bar);
+  const matched = fine.filter((c) => c.rel >= bar);
+  matched.forEach((c) => { c.score = score(c); });
+  await addStats(matched); // picks which tiktoks to check by this first score
+  const ok = matched.filter((c) => !c.gone && !tooLong(c)); // tnktok fills in durations you.com didn't have
   ok.forEach((c) => { c.score = score(c); });
   const n = (fn) => all.filter(fn).length;
-  log(`"${q}": ${ok.length} usable of ${all.length} (${n(tooLong)} too long, ${n((c) => c.rel === 0)} off-topic, ${fine.length - ok.length} partial match) in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+  log(`"${q}": ${ok.length} usable of ${all.length} (${n(tooLong)} too long, ${n((c) => c.rel === 0)} off-topic, ${fine.length - matched.length} partial match, ${n((c) => c.gone)} gone) in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
   return { items: ok, allFailed: failures >= 3 && !all.length };
 }
 
