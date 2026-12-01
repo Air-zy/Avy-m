@@ -1,6 +1,7 @@
 // /video's search side: prompt -> a pool of short-video candidates -> a few random picks to try.
 // Researched 2026-11-28 (reports/Video search command for Avy.md, gitignored). Free sources only:
-//   1. Yahoo Video (Bing's video index): fresh TikToks, a few X posts, lots of YouTube. One request.
+//   1. Yahoo Video (Bing's video index): TikToks with view counts, a few X posts, lots of YouTube.
+//      Two requests: past week + all time.
 //   2. tikwm keyword -> hashtag -> videos: direct TikTok mp4s, fresh when the meme has its own new tag.
 //   3. You.com keyless search (100/day): more TikTok links when 1 and 2 come up short.
 //   4. yt-dlp flat YouTube search: last resort (no player request, ~80MB).
@@ -112,6 +113,11 @@ async function get(url, opts = {}) {
 // ---------- 1. Yahoo Video ----------
 const unhtml = (s) => s.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim();
 const seconds = (d) => (d ? d.split(':').reduce((n, p) => n * 60 + Number(p), 0) : null);
+const MULT = { '': 1, K: 1e3, M: 1e6, B: 1e9 };
+// tiktok descriptions go "summary #tags Name(@handle). sound name. caption": name and sound say nothing
+// about the clip ("__flora.np" + sound "P a r b a t" matched "P=NP"), so cut them out
+const captionOnly = (d) => d.replace(/\S*\(@[\w.]+\)\.\s+(?:.*?\.(?:\s|$))?/, ' ').trim();
+const viewCount = (s) => { const m = String(s || '').replace(/,/g, '').match(/^([\d.]+)([KMB]?)$/i); return m ? Math.round(m[1] * MULT[m[2].toUpperCase()]) : null; };
 
 async function yahooOnce(q, age) {
   const url = `https://video.search.yahoo.com/search/video?p=${enc(q + ' tiktok')}${age ? '&vage=' + age : ''}`;
@@ -123,20 +129,24 @@ async function yahooOnce(q, age) {
     if (!ref) continue;
     const c = fromUrl(unhtml(ref), {
       title: unhtml(tile.match(/tile-title[^>]*>([\s\S]*?)<\/p>/)?.[1] || ''),
+      desc: captionOnly(unhtml(tile.match(/tile-description[^>]*>([\s\S]*?)<\/p>/)?.[1] || '')), // the post's real caption + hashtags
       duration: seconds(tile.match(/>(\d{1,2}:\d{2}(?::\d{2})?)</)?.[1]),
-      via: 'yahoo',
+      views: viewCount(tile.match(/>([\d.,]+[KMB]?) views</i)?.[1]),
+      via: age ? `yahoo ${age}` : 'yahoo',
     });
     if (c) out.push(c);
   }
   const n = (p) => out.filter((c) => c.platform === p).length;
-  log(`yahoo${age ? ' ' + age : ''}: ${r.status} via ${r.via}, tiktok ${n('tiktok')} x ${n('x')} youtube ${n('youtube')}`);
+  log(`yahoo${age ? ' ' + age : ''}: ${r.status} via ${r.via}, tiktok ${n('tiktok')} x ${n('x')} youtube ${n('youtube')}, ${out.filter((c) => c.views != null).length} with views`);
   return out;
 }
 
+// past week for what's new, all time for the big ones; gather merges the dupes
 async function yahoo(q) {
-  const week = await yahooOnce(q, 'week');
-  if (week.filter((c) => c.platform !== 'youtube').length >= 3) return week;
-  return [...week, ...(await yahooOnce(q, null))]; // new memes have enough; older/broad ones need the full index
+  const [week, any] = await Promise.allSettled([yahooOnce(q, 'week'), yahooOnce(q, null)]);
+  if (week.status === 'rejected' && any.status === 'rejected') throw week.reason;
+  for (const s of [week, any]) if (s.status === 'rejected') log('yahoo half failed:', s.reason?.message);
+  return [...(week.value || []), ...(any.value || [])];
 }
 
 // ---------- 2. tikwm hashtag chain ----------
@@ -188,6 +198,7 @@ async function tikwmChain(q) {
     title: v.title || '',
     duration: v.duration,
     ageDays: (Date.now() / 1000 - v.create_time) / 86400,
+    views: v.play_count ?? null,
     play: v.play, // direct mp4, signed: expires after some hours
     size: v.size,
     tagged: true, // relevant by construction
@@ -253,24 +264,42 @@ function checkXSearch(q) {
     .catch((e) => log('fxtwitter search check failed:', e.message));
 }
 
-// ---------- scoring and the random pick ----------
-const PLATFORM = { tiktok: 1, x: 0.9, youtube: 0.6 };
-function score(c, q) {
-  const a = c.ageDays;
-  const fresh = a == null ? 0.5 : a <= 1 ? 1 : a <= 3 ? 0.8 : a <= 7 ? 0.6 : a <= 30 ? 0.3 : 0.1;
-  const ws = words(q);
-  const t = squash(c.title);
-  const hits = ws.filter((w) => t.includes(w)).length;
-  const rel = c.tagged || (ws.length && hits === ws.length) ? 1 : hits ? 0.6 : 0.2;
-  const len = c.duration == null ? 0.8 : c.duration <= 60 ? 1 : 0.6;
-  return PLATFORM[c.platform] * fresh * rel * len;
+// ---------- relevance: how much of the prompt a post's title + caption has ----------
+const STOP = new Set('a an and are as at be by for from i in is it me my of on or the this to vs with you your'.split(' '));
+// @handles keep their dots in one piece, or "@_flora.np" would count as the word "np"
+const tokens = (s) => (canon(s).match(/@[\p{L}\p{N}_.]+|#?[\p{L}\p{N}_]+/gu) || [])
+  .map((t) => ({ tag: /^[#@]/.test(t), w: t.replace(/[#@_.]/g, '') })).filter((t) => t.w);
+const terms = (q) => [...new Set(tokens(q).map((t) => t.w).filter((w) => !STOP.has(w)))];
+
+// share of the prompt's words found. a word counts at the start of a word ("edit" -> "edits", not "credit"),
+// anywhere in a hashtag or @handle ("alien" -> #wittyalien), and only whole when under 3 letters
+// ("np" -> "P vs NP"). the whole prompt glued together ("#deepwokenedit") counts as every word.
+function relevance(text, q) {
+  const ts = terms(q);
+  if (!ts.length) return 1;
+  const toks = tokens(text);
+  const glued = ts.join('');
+  if (glued.length >= 6 && toks.some((t) => t.w.includes(glued))) return 1;
+  const has = (w) => toks.some((t) => (w.length < 3 ? t.w === w : t.w.startsWith(w) || (t.tag && t.w.includes(w))));
+  return ts.filter(has).length / ts.length;
 }
 
-// off-topic: none of the prompt's words in the title. yahoo's unfiltered search drops words it doesn't
-// know, so gibberish still comes back with 20 random tiktoks. hashtag-chain posts match by construction.
-const offTopic = (c, q) => { const ws = words(q); const t = squash(c.title); return !c.tagged && ws.length > 0 && !ws.some((w) => t.includes(w)); };
+// ---------- scoring and the random pick ----------
+// views matter most (log scale: 1K 0.25, 10K 0.5, 100K 0.75, 1M+ 1), then how much of the prompt matches.
+// new clips only get a small edge, so a viral one from last month beats a 50-view one from today.
+const PLATFORM = { tiktok: 1, x: 0.9, youtube: 0.6 };
+function score(c) {
+  const pop = c.views == null ? 0.3 : Math.min(1, Math.max(0.05, (Math.log10(c.views + 1) - 2) / 4));
+  const a = c.ageDays;
+  const fresh = a == null ? 0.8 : a <= 7 ? 1 : a <= 30 ? 0.85 : a <= 365 ? 0.7 : 0.55;
+  const len = c.duration == null ? 0.9 : c.duration <= 60 ? 1 : 0.75;
+  return PLATFORM[c.platform] * c.rel * pop * fresh * len;
+}
+
 const tooLong = (c) => c.duration > MAX_SECONDS;
-const usable = (c, q) => !tooLong(c) && !offTopic(c, q) && !blocked(`${c.title} ${c.author || ''}`);
+const isBlocked = (c) => blocked(`${c.title} ${c.desc || ''} ${c.author || ''}`);
+// rel 0 = off-topic: yahoo's search drops words it doesn't know, so gibberish still brings back 20 random tiktoks
+const usable = (c) => !tooLong(c) && !isBlocked(c) && c.rel > 0;
 
 async function gather(q) {
   const t0 = Date.now();
@@ -278,24 +307,33 @@ async function gather(q) {
   const named = { yahoo: yahoo(q), tikwm: tikwmChain(q) };
   const settled = await Promise.allSettled(Object.values(named));
   const pool = new Map();
-  const add = (list) => list.forEach((c) => { const k = `${c.platform}:${c.id}`; if (!pool.has(k) || c.play) pool.set(k, c); });
+  const add = (list) => list.forEach((c) => {
+    const k = `${c.platform}:${c.id}`;
+    if (pool.has(k) && !c.play) return;
+    c.rel = c.tagged ? 1 : relevance(`${c.title} ${c.desc || ''}`, q); // hashtag-chain posts match by construction
+    pool.set(k, c);
+  });
   let failures = 0;
   Object.keys(named).forEach((name, i) => {
     if (settled[i].status === 'fulfilled') add(settled[i].value);
     else { failures++; log(`${name} failed:`, settled[i].reason?.message || settled[i].reason); }
   });
-  const count = (p) => [...pool.values()].filter((c) => c.platform === p && usable(c, q)).length;
-  if (count('tiktok') < 3) {
+  const count = (fn) => [...pool.values()].filter((c) => usable(c) && fn(c)).length;
+  if (count((c) => c.platform === 'tiktok' && c.rel === 1) < 3) {
     try { add(await youSearch(q)); } catch (e) { failures++; log('you.com failed:', e.message); }
   }
-  if ([...pool.values()].filter((c) => usable(c, q)).length < 3) {
+  if (count(() => true) < 3) {
     try { add(await youtubeSearch(q)); } catch (e) { failures++; log('yt-dlp search failed:', e.message); }
   }
   const all = [...pool.values()];
-  const ok = all.filter((c) => usable(c, q));
-  ok.forEach((c) => { c.score = score(c, q); });
+  const fine = all.filter(usable);
+  // keep only posts with every word when there are enough of them, else at least half the words
+  const enough = (bar) => fine.filter((c) => c.rel >= bar).length >= 3;
+  const bar = enough(1) ? 1 : enough(0.5) ? 0.5 : 0.01;
+  const ok = fine.filter((c) => c.rel >= bar);
+  ok.forEach((c) => { c.score = score(c); });
   const n = (fn) => all.filter(fn).length;
-  log(`"${q}": ${ok.length} usable of ${all.length} (${n(tooLong)} too long, ${n((c) => offTopic(c, q))} off-topic, ${n((c) => blocked(`${c.title} ${c.author || ''}`))} blocklisted) in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+  log(`"${q}": ${ok.length} usable of ${all.length} (${n(tooLong)} too long, ${n((c) => c.rel === 0)} off-topic, ${fine.length - ok.length} partial match, ${n(isBlocked)} blocklisted) in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
   return { items: ok, allFailed: failures >= 3 && !all.length };
 }
 
@@ -324,6 +362,7 @@ async function find(q, { seen = new Set(), tries = 3 } = {}) {
   const social = ranked.filter((c) => c.platform !== 'youtube');
   if (social.length >= 3) ranked = social;
   ranked = ranked.sort((a, b) => b.score - a.score).slice(0, 12);
+  ranked = ranked.filter((c) => c.score >= ranked[0].score * 0.3); // the tail is 400-view leftovers
   // weighted random without replacement: better scores come up more often, not always
   const picks = [];
   while (ranked.length && picks.length < tries) {
