@@ -7,7 +7,6 @@
 //   4. yt-dlp flat YouTube search: last resort (no player request, ~80MB).
 // Instagram has no free search left, and FxTwitter's search is switched off (only health-checked here).
 // None of this was tested from Koyeb's datacenter IP, so every source logs what it got: check /clog.
-const fs = require('fs');
 const { execFile } = require('child_process');
 const ytdlp = require('./ytdlp.js');
 const { tikwmSlot } = require('./downloadAny.js');
@@ -22,24 +21,6 @@ const log = (...a) => console.log('[video]', ...a);
 const canon = (s) => String(s || '').normalize('NFKC').toLowerCase().replace(/[\u200b-\u200f\u2060\ufeff]/g, '').replace(/\s+/g, ' ').trim();
 const squash = (s) => canon(s).replace(/[^\p{L}\p{N}]/gu, '');
 const words = (q) => canon(q).split(' ').map(squash).filter((w) => w.length >= 3);
-const LEET = { 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 7: 't', '@': 'a', $: 's' };
-const deleet = (s) => s.replace(/[013457@$]/g, (c) => LEET[c]);
-
-// json_storage/video_blocklist.json: whole words, "stem*" matches anything starting with stem
-const BLOCK = (() => {
-  const list = JSON.parse(fs.readFileSync('src/discordBot/json_storage/video_blocklist.json')).words;
-  const alts = list.map((w) => {
-    const stem = w.endsWith('*');
-    const esc = (stem ? w.slice(0, -1) : w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s*');
-    return esc + (stem ? '[\\p{L}\\p{N}]*' : '');
-  });
-  return new RegExp(`(?<![\\p{L}\\p{N}])(?:${alts.join('|')})(?![\\p{L}\\p{N}])`, 'u');
-})();
-function blocked(text) {
-  const t = canon(text);
-  return BLOCK.test(t) || BLOCK.test(deleet(t));
-}
-
 // LIMC titles are explainer headlines ("The 2011 Jupiter Incident Is Terrifying"), so trim them to the meme
 function memeQuery(title) {
   let q = canon(title).replace(/…|\.{3,}/g, ' ').replace(/[?!"“”]/g, '').replace(/\s*-\s*part\s*\d+$/, '').trim();
@@ -297,9 +278,8 @@ function score(c) {
 }
 
 const tooLong = (c) => c.duration > MAX_SECONDS;
-const isBlocked = (c) => blocked(`${c.title} ${c.desc || ''} ${c.author || ''}`);
 // rel 0 = off-topic: yahoo's search drops words it doesn't know, so gibberish still brings back 20 random tiktoks
-const usable = (c) => !tooLong(c) && !isBlocked(c) && c.rel > 0;
+const usable = (c) => !tooLong(c) && c.rel > 0;
 
 async function gather(q) {
   const t0 = Date.now();
@@ -333,7 +313,7 @@ async function gather(q) {
   const ok = fine.filter((c) => c.rel >= bar);
   ok.forEach((c) => { c.score = score(c); });
   const n = (fn) => all.filter(fn).length;
-  log(`"${q}": ${ok.length} usable of ${all.length} (${n(tooLong)} too long, ${n((c) => c.rel === 0)} off-topic, ${fine.length - ok.length} partial match, ${n(isBlocked)} blocklisted) in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+  log(`"${q}": ${ok.length} usable of ${all.length} (${n(tooLong)} too long, ${n((c) => c.rel === 0)} off-topic, ${fine.length - ok.length} partial match) in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
   return { items: ok, allFailed: failures >= 3 && !all.length };
 }
 
@@ -373,4 +353,4 @@ async function find(q, { seen = new Set(), tries = 3 } = {}) {
   return { items: picks, poolSize: hit.items.length, socialFound: hit.items.some((c) => c.platform !== 'youtube') };
 }
 
-module.exports = { find, blocked, memeQuery, canon, tikwmDown };
+module.exports = { find, memeQuery, canon, tikwmDown };

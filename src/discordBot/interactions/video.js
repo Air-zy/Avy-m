@@ -134,7 +134,6 @@ module.exports = async (interaction) => {
     q = search.memeQuery(meme);
     fromStatus = true;
   }
-  if (search.blocked(q)) return ephemeral("can't look that one up");
 
   const wait = (lastUse.get(interaction.user.id) || 0) + COOLDOWN_MS - Date.now();
   if (wait > 0) return ephemeral(`slow down, try again in ${Math.ceil(wait / 1000)}s`);
