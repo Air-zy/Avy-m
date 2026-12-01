@@ -69,8 +69,11 @@ function params(keyword, id) {
     keyword, odinId: id.odinId, offset: '0', os: 'windows', priority_region: '', referer: '', region: id.region,
     root_referer: '', screen_height: '900', screen_width: '1366', tz_name: 'America/Los_Angeles', user_is_login: 'false',
     web_search_code: SEARCH_CODE, webcast_language: 'en',
-  }).map(([k, v]) => [k, encodeURIComponent(v)]);
+  }).map(([k, v]) => [k, strictEncode(v)]);
 }
+// encode like the web app (browser_version came as "5.0%20%28Windows..."): plain encodeURIComponent leaves
+// !'()* alone, and a raw ' in the keyword made tiktok refuse the search ("you're walking down a hallway")
+const strictEncode = (v) => encodeURIComponent(v).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
 
 // -> candidates shaped like videoSearch.js's (with likes/shares already in, so tnktok stats skip them)
 async function search(q) {
