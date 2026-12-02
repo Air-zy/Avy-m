@@ -94,13 +94,13 @@ async function handleChat(client, message) {
 async function answer(client, message) {
   const started = Date.now();
   let seenUpTo = 0;
-  let speakers = []; // filled in once the history is read, before any text arrives
+  let echoes = []; // filled in once the history is read, before any text arrives
   // avy shows as typing until it's done
-  const out = createLineSender(message, (line) => cleanLine(line, speakers));
+  const out = createLineSender(message, (line) => cleanLine(line, echoes));
 
   try {
     const history = await buildHistory(client, message);
-    ({ seenUpTo, speakers } = history);
+    ({ seenUpTo, echoes } = history);
     const messages = [{ role: 'system', content: getSystemPrompt() }, ...history.turns];
     const total = { calls: 0, in: 0, cached: 0, out: 0, cost: 0 };
     const used = []; // tool calls, for the log

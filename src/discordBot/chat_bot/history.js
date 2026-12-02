@@ -22,14 +22,18 @@ const anchors = new Map();  // channel id -> id of the oldest message in its win
 const SELF = 'avy';
 const ownLabel = new RegExp(`^\\s*${SELF}\\s*:\\s*`, 'i');
 
-// One line of avy's reply, tidied before it's sent: the "avy: " label is cut, and a line
-// written as someone else's ("jay: ...") becomes '' so it's left out. When the model skips
-// thinking it sometimes echoes the message it's answering that way, on its own line, before
-// the real reply. `speakers` are the other people's labels in lowercase, from buildHistory.
-function cleanLine(line, speakers) {
-  const lower = line.trimStart().toLowerCase();
-  if (speakers.some((name) => lower.startsWith(name + ':'))) return '';
-  return line.replace(ownLabel, '');
+// One line of avy's reply, tidied before it's sent: the "avy: " label is cut, and so is a
+// copy of someone's message. When the model skips thinking it sometimes starts its reply by
+// echoing the message it's answering as it read it ("jay: @avy yo hows ur day going"),
+// usually on its own line, sometimes with the real reply after it on the same line.
+// A line that was only an echo comes back blank, and the line sender leaves it out.
+// `echoes` are the other people's lines as the model read them, lowercase, from buildHistory.
+function cleanLine(line, echoes) {
+  const text = line.trimStart();
+  const lower = text.toLowerCase();
+  // whole words only, so a short message like "jay: k" can't eat the start of "jay: keep it down"
+  const echo = echoes.find((e) => lower.startsWith(e) && !/\S/.test(lower[e.length] ?? ' '));
+  return (echo ? text.slice(echo.length).trimStart() : line).replace(ownLabel, '');
 }
 
 // Goes after the persona in the system prompt: how to read the turns built below.
@@ -107,8 +111,8 @@ function windowFrom(channelId, items) {
 // waited for its reply gets everything since, avy's own replies included, so it knows what
 // it already said.
 // Also returns seenUpTo, the time of the newest message read, to tell which messages were
-// already in front of avy for this reply, and speakers, the other people's labels in
-// lowercase, for cleanLine.
+// already in front of avy for this reply, and echoes, the other people's lines as the model
+// read them ("name: line") in lowercase, for cleanLine.
 async function buildHistory(client, trigger) {
   const channel = trigger.channel;
   const msgs = await recentMessages(channel, trigger);
@@ -118,21 +122,26 @@ async function buildHistory(client, trigger) {
     .filter((x) => x.text);
 
   const turns = [];
-  const speakers = new Set();
+  const echoes = new Set();
   let lastAuthor = null;
   for (const { msg, text } of windowFrom(channel.id, items)) {
     const isAvy = msg.author.id === client.user.id;
+    if (!isAvy) {
+      for (const line of text.split('\n')) {
+        if (line.trim()) echoes.add(`${speakerName(msg.author)}: ${line.trim()}`.toLowerCase());
+      }
+    }
     if (msg.author.id === lastAuthor) {
       turns.at(-1).content += '\n' + text;
     } else {
-      if (!isAvy) speakers.add(speakerName(msg.author).toLowerCase());
       turns.push(isAvy
         ? { role: 'assistant', content: text }
         : { role: 'user', content: `${speakerName(msg.author)}: ${text}` });
     }
     lastAuthor = msg.author.id;
   }
-  return { turns, seenUpTo, speakers: [...speakers] };
+  // longest first, so a message that starts with a shorter one is cut whole
+  return { turns, seenUpTo, echoes: [...echoes].sort((a, b) => b.length - a.length) };
 }
 
 module.exports = { buildHistory, render, speakerName, cleanLine, FORMAT_NOTE };
