@@ -9,9 +9,15 @@ const MAX_CALLS = 3;
 
 // avy's persona lives encrypted in the env, followed by the note on how the chat works.
 // Built on first use, like llm.js's config, so a host without the var still boots.
-let systemPrompt;
-const getSystemPrompt = () =>
-  systemPrompt ??= envDecrypt(process.env.avyKey, process.env.SYSTEM_PROMPT).trim() + '\n\n' + FORMAT_NOTE;
+// Ends with today's date: the model doesn't know it, and would search for last year's news.
+// It changes once a day (UTC), so the prompt cache misses once a day.
+let persona;
+function getSystemPrompt() {
+  persona ??= envDecrypt(process.env.avyKey, process.env.SYSTEM_PROMPT).trim() + '\n\n' + FORMAT_NOTE;
+  const date = new Date().toLocaleDateString('en-US',
+    { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
+  return `${persona}\n- today is ${date}.`;
+}
 
 // Each person gets at most this many messages to avy per minute, wherever they talk to
 // avy; past it they're ignored (and logged) until the minute is up.
