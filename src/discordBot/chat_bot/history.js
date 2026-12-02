@@ -38,11 +38,14 @@ function cleanLine(line, echoes) {
 }
 
 // Goes after the persona in the system prompt: how to read the turns built below.
-// Kept short (~60 tokens): a wordier 92-token version tested no better.
+// Kept short (~65 tokens): a wordier 92-token version tested no better.
+// The emoji line is there because having tools at all makes the model emoji-happy: an emoji
+// in 1 of 4 replies before tools, 6 of 10 after, ~1 of 10 with the line.
 const FORMAT_NOTE = `discord group chat. messages come as "name: message".
 - reply as ${SELF} only, no name in front, never write lines for others.
 - each line you write is sent as its own message.
-- [image: x] or [file: x] is something you cant see.`;
+- [image: x] or [file: x] is something you cant see.
+- almost never use emojis.`;
 
 function speakerName(user) {
   // NFKC turns 𝓯𝓪𝓷𝓬𝔂 letters back into plain ones
