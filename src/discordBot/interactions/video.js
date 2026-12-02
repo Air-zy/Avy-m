@@ -122,9 +122,8 @@ module.exports = async (interaction) => {
     fromStatus = true;
   }
 
-  const wait = (lastUse.get(interaction.user.id) || 0) + COOLDOWN_MS - Date.now();
-  if (wait > 0) return ephemeral(`slow down, try again in ${Math.ceil(wait / 1000)}s`);
-  lastUse.set(interaction.user.id, Date.now());
+  const wait = cooldown(interaction.user.id);
+  if (wait) return ephemeral(`slow down, try again in ${wait}s`);
 
   await interaction.deferReply();
   const job = queued(() => run(interaction, q, fromStatus));
@@ -139,32 +138,50 @@ module.exports = async (interaction) => {
 };
 
 async function run(interaction, q, fromStatus) {
-  const t0 = Date.now();
   const cap = Math.min(interaction.attachmentSizeLimit || 10 << 20, CAP);
   const channelId = interaction.channelId || interaction.user.id;
+  const got = await pick(q, { channelId, cap, who: `user ${interaction.user.id}` });
+  if (got.error) { await interaction.editReply(got.error); return; }
+
+  const { post, c, found } = got;
+  const notes = [];
+  if (fromStatus) notes.push(`-# "${q}" (the meme in my status)`);
+  if (c.platform === 'youtube' && !found.socialFound) notes.push("-# no tiktoks for that, here's a youtube one instead");
+  await interaction.editReply({
+    content: [post.content, ...notes].join('\n').slice(0, 2000),
+    files: post.files || [],
+    allowedMentions: { parse: [] },
+  });
+}
+
+// ---------- shared with avy's chat (chat_bot/tools/send_video.js) ----------
+
+// Seconds until this user can get another video; 0 means now, and starts their cooldown.
+function cooldown(userId) {
+  const wait = (lastUse.get(userId) || 0) + COOLDOWN_MS - Date.now();
+  if (wait > 0) return Math.ceil(wait / 1000);
+  lastUse.set(userId, Date.now());
+  return 0;
+}
+
+// Finds a video for q and gets it ready to post: { post, c, found } (post is { content, files? }),
+// or { error } with a message for the user. Run it through queued(), one search at a time.
+async function pick(q, { channelId, cap, who }) {
+  const t0 = Date.now();
   const found = await search.find(q, { seen: seenIn(channelId) });
-  if (found.allFailed) { await interaction.editReply('my video sources are all down rn, try later'); return; }
-  if (!found.items.length) {
-    await interaction.editReply(`couldn't find a video for "${q}", try the meme's name or fewer words`);
-    return;
-  }
+  if (found.allFailed) return { error: 'my video sources are all down rn, try later' };
+  if (!found.items.length) return { error: `couldn't find a video for "${q}", try the meme's name or fewer words` };
 
   for (const c of found.items) {
     if (Date.now() - t0 > 60000) break;
     let post;
     try { post = await prepare(c, cap); } catch (e) { log(`prepare ${c.platform} ${c.id} crashed:`, e.message); }
     if (!post) continue;
-    const notes = [];
-    if (fromStatus) notes.push(`-# "${q}" (the meme in my status)`);
-    if (c.platform === 'youtube' && !found.socialFound) notes.push("-# no tiktoks for that, here's a youtube one instead");
-    await interaction.editReply({
-      content: [post.content, ...notes].join('\n').slice(0, 2000),
-      files: post.files || [],
-      allowedMentions: { parse: [] },
-    });
     remember(channelId, c);
-    log(`"${q}" -> ${c.platform} ${c.id} via ${c.via}, ${post.how}, score ${c.score?.toFixed(2)}, ${((Date.now() - t0) / 1000).toFixed(1)}s, user ${interaction.user.id}`);
-    return;
+    log(`"${q}" -> ${c.platform} ${c.id} via ${c.via}, ${post.how}, score ${c.score?.toFixed(2)}, ${((Date.now() - t0) / 1000).toFixed(1)}s, ${who}`);
+    return { post, c, found };
   }
-  await interaction.editReply(`found stuff for "${q}" but none of it would load, try again in a bit`);
+  return { error: `found stuff for "${q}" but none of it would load, try again in a bit` };
 }
+
+Object.assign(module.exports, { cooldown, pick, queued, CAP });

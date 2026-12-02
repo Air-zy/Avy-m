@@ -131,6 +131,7 @@ async function answer(client, message) {
         content: text || null,
         tool_calls: calls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.args } })),
       });
+      await out.drain(); // what avy wrote before the call goes out before anything a tool posts
       for (const call of calls) {
         const result = await runTool(call, { message });
         used.push(`${call.name}(${call.args.slice(0, 60)})`);

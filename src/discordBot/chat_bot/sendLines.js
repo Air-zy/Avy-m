@@ -92,6 +92,13 @@ function createLineSender(message, cleanLine = (line) => line) {
       if (pending) takeLine(pending);
       pending = '';
     },
+    // sends the lines held back so far and waits until everything is out, so something a
+    // tool posts lands after the text written before it
+    async drain() {
+      post(group);
+      group = '';
+      await queue;
+    },
     // whether any of the reply so far is worth sending (cleanLine may have dropped it all)
     get wrote() {
       return kept > 0;
