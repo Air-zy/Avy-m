@@ -18,6 +18,9 @@ const client = new Client({
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.DirectMessages,
+    // MessageContent only with MESSAGE_CONTENT=1: the test bot has it, Avy's is waiting on
+    // review 69913636. Set it on Koyeb once the portal shows it enabled again.
+    ...(process.env.MESSAGE_CONTENT === '1' ? [GatewayIntentBits.MessageContent] : []),
   ],
   partials: [
     Partials.Channel,

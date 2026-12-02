@@ -47,12 +47,16 @@ function addToToday(cost) {
   today.cost += cost;
 }
 
-// Real people only: in DMs, when they @ avy, or when they reply to one of avy's messages
-// (ping on or off). @everyone and role pings don't count.
+// Real people only: in DMs, when they @ avy or say its name, or when they reply to one of
+// avy's messages (ping on or off). @everyone and role pings don't count.
+// The name ("bro avy wake up") only works with the MessageContent intent: without it, a
+// server message's text is blank unless it pings or replies to avy.
+const NAME = /\bavy\b/i; // a word on its own, so "heavy" doesn't count
 function shouldRespond(client, message) {
   if (message.author.bot || message.system) return false;
   if (!message.inGuild()) return true; // a DM
   if (message.mentions.repliedUser?.id === client.user.id) return true;
+  if (NAME.test(message.content)) return true;
   return message.mentions.has(client.user, { ignoreEveryone: true, ignoreRoles: true, ignoreRepliedUser: true });
 }
 
