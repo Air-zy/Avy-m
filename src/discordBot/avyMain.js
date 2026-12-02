@@ -25,7 +25,7 @@ const client = new Client({
   ]
 });
 
-client.on('ready', async () => {
+client.on('clientReady', async () => {
   console.log(`[SUCCESS login] ${client.user.tag}!`);
 
   // Custom status = newest LIMC video title, checked hourly (falls back to "kya")
