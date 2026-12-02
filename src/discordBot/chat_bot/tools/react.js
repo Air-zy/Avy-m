@@ -1,6 +1,6 @@
 module.exports = {
   schema: {
-    description: 'react to the message you are answering with an emoji. use it rarely for fun, not on every message',
+    description: 'rarely use to react with an emoji',
     parameters: {
       type: 'object',
       properties: { emoji: { type: 'string', description: 'one emoji' } },

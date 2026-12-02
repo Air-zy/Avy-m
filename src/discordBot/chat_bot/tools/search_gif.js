@@ -26,7 +26,7 @@ function directUrl(url) {
 
 module.exports = {
   schema: {
-    description: 'find a reaction gif',
+    description: 'find a reaction gif. use it rarely',
     parameters: {
       type: 'object',
       properties: { query: { type: 'string' } },
