@@ -108,7 +108,8 @@ function windowFrom(channelId, items) {
 }
 
 // Chat turns up to now: avy's messages are assistant turns, everyone else's are user turns
-// written "name: text". A run of messages from one person becomes one turn. A message that
+// written "name: text". A run of messages from one person becomes one turn, with the same
+// message sent several times in a row written once, as "hi (x3)". A message that
 // waited for its reply gets everything since, avy's own replies included, so it knows what
 // it already said.
 // Also returns seenUpTo, the time of the newest message read, to tell which messages were
@@ -125,6 +126,9 @@ async function buildHistory(client, trigger) {
   const turns = [];
   const echoes = new Set();
   let lastAuthor = null;
+  let lastText = null; // the run's latest message, and how many times in a row it was sent
+  let repeats = 1;
+  let unrepeated = ''; // the turn's content up to that message, before any "(xN)"
   for (const { msg, text } of windowFrom(channel.id, items)) {
     const isAvy = msg.author.id === client.user.id;
     if (!isAvy) {
@@ -135,14 +139,27 @@ async function buildHistory(client, trigger) {
         if (line.includes('@' + SELF)) echoes.add(line);
       }
     }
+    const turn = turns.at(-1);
+    if (msg.author.id === lastAuthor && !isAvy && text === lastText) {
+      // the same message again: "hi (x3)" rather than three lines of it. Not for avy's own
+      // turns, so the model doesn't pick up writing "(x3)" itself.
+      turn.content = `${unrepeated} (x${++repeats})`;
+      const echo = `${text} (x${repeats})`.toLowerCase();
+      echoes.add(`${speakerName(msg.author).toLowerCase()}: ${echo}`);
+      if (echo.includes('@' + SELF)) echoes.add(echo);
+      continue;
+    }
     if (msg.author.id === lastAuthor) {
-      turns.at(-1).content += '\n' + text;
+      turn.content += '\n' + text;
     } else {
       turns.push(isAvy
         ? { role: 'assistant', content: text }
         : { role: 'user', content: `${speakerName(msg.author)}: ${text}` });
     }
     lastAuthor = msg.author.id;
+    lastText = text;
+    repeats = 1;
+    unrepeated = turns.at(-1).content;
   }
   // longest first, so a message that starts with a shorter one is cut whole
   return { turns, seenUpTo, echoes: [...echoes].sort((a, b) => b.length - a.length) };
