@@ -14,7 +14,8 @@ const getKey = () => key ??= process.env.TAVILY_KEY ? envDecrypt(process.env.avy
 
 module.exports = {
   schema: {
-    description: 'search the web. use it for facts that change over time or that you might not know (news, weather, scores, prices), not for things you already know',
+    // a longer "when to use it" description tested no better and cost 30 more tokens
+    description: 'search the web',
     parameters: {
       type: 'object',
       properties: { query: { type: 'string' } },
