@@ -21,6 +21,8 @@ const anchors = new Map();  // channel id -> id of the oldest message in its win
 // sometimes copies from the "name: text" turns and starts its own reply with
 const SELF = 'avy';
 const ownLabel = new RegExp(`^\\s*${SELF}\\s*:\\s*`, 'i');
+// what render() writes for things the model can't see, and for avy's own video posts
+const MARKER = /\[(image|file|sticker): [^\]]*\]|\[sent a video\]/i;
 
 // One line of avy's reply, tidied before it's sent: the "avy: " label is cut, and so is a
 // copy of someone's message. When the model skips thinking it sometimes starts its reply by
@@ -28,8 +30,11 @@ const ownLabel = new RegExp(`^\\s*${SELF}\\s*:\\s*`, 'i');
 // without the name ("@avy yo hows ur day going"), usually on its own line, sometimes with
 // the real reply after it on the same line.
 // A line that was only an echo comes back blank, and the line sender leaves it out.
+// A line with one of the markers the history uses ("[file: x.mp4]", "[sent a video]") is a
+// fake post: avy can't attach anything by writing it, so the whole line comes back blank too.
 // `echoes` are the other people's lines as the model read them, lowercase, from buildHistory.
 function cleanLine(line, echoes) {
+  if (MARKER.test(line)) return '';
   const text = line.trimStart();
   const lower = text.toLowerCase();
   // whole words only, so a short message like "jay: k" can't eat the start of "jay: keep it down"
@@ -75,8 +80,15 @@ function readableText(client, msg) {
     .trim();
 }
 
+// A video avy posted (with send_video or /video) has a "-# tiktok · @who · 3d ago" line, and
+// is left out of the history. Whatever stands for it in avy's own turns gets copied: shown
+// the post, the model wrote it out as text to fake another video, and shown "[sent a video]"
+// it wrote that instead of calling the tool (3 of 4 times).
+const VIDEO_POST = /^-# \[?(tiktok|youtube|x)( · |\]|$)/m;
+
 // One message as the model reads it, or '' if there's nothing to read.
 function render(client, msg) {
+  if (msg.author.id === client.user.id && VIDEO_POST.test(msg.content)) return '';
   let text = readableText(client, msg);
   const replyTo = msg.mentions.repliedUser;
   if (replyTo && replyTo.id !== client.user.id && msg.author.id !== client.user.id) {
