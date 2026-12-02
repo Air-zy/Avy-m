@@ -9,11 +9,13 @@ const allowedMentions = { parse: [], repliedUser: true };
 
 const isFence = (line) => /^\s*```/.test(line) && (line.match(/```/g) || []).length === 1;
 
-// `clean` tidies each message's text before it's sent.
-function createLineSender(message, clean = (text) => text) {
+// `cleanLine` tidies each line outside code blocks before it's used; a line it turns into ''
+// is left out.
+function createLineSender(message, cleanLine = (line) => line) {
   let pending = '';   // streamed text that hasn't reached a newline yet
   let group = '';     // finished lines waiting to reach MIN_CHARS
   let fence = null;   // an open code block
+  let kept = 0;       // lines with text that made it past cleanLine
   let sent = 0;
   let queued = 0;     // messages waiting their turn to be sent
   let failed = null;
@@ -32,7 +34,7 @@ function createLineSender(message, clean = (text) => text) {
 
   // Sends run one at a time, in order, without holding up the stream.
   function post(raw) {
-    const text = clean(raw).trimEnd();
+    const text = raw.trimEnd();
     if (!text.trim()) return;
     queued++;
     queue = queue.then(async () => {
@@ -63,7 +65,13 @@ function createLineSender(message, clean = (text) => text) {
       post(group);
       group = '';
       fence = line;
+      kept++;
       return;
+    }
+    if (line.trim()) {
+      line = cleanLine(line);
+      if (!line.trim()) return;
+      kept++;
     }
     group = group ? group + '\n' + line : line;
     if (group.length >= MIN_CHARS || !line.trim()) { post(group); group = ''; }
@@ -78,6 +86,15 @@ function createLineSender(message, clean = (text) => text) {
         takeLine(pending.slice(0, nl));
         pending = pending.slice(nl + 1);
       }
+    },
+    // between model calls: ends the line in progress, so the next call's text starts a new one
+    endLine() {
+      if (pending) takeLine(pending);
+      pending = '';
+    },
+    // whether any of the reply so far is worth sending (cleanLine may have dropped it all)
+    get wrote() {
+      return kept > 0;
     },
     // after the stream ends: sends whatever's left, waits for every send, and returns how
     // many messages went out. `fallback` is sent if the reply turned out empty.

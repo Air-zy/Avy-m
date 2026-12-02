@@ -26,11 +26,14 @@ function costOf(usage) {
     + usage.completion_tokens * PRICE.output) / 1e6;
 }
 
-// One chat completion, streamed. `messages` is the usual OpenAI-style array.
+// One chat completion, streamed. `messages` is the usual OpenAI-style array, and `tools` the
+// usual array of function definitions (optional).
 // onDelta(chunk) fires for each piece of reply text as it arrives.
-// Resolves to { text, usage, cost }, cost in USD; the model's hidden reasoning is dropped.
+// Resolves to { text, calls, usage, cost }: calls are the tools the model asked for, each
+// { id, name, args } with args as the raw JSON string, and cost is in USD. The model's
+// hidden reasoning is dropped.
 // Fails with a TimeoutError if the whole reply takes longer than TIMEOUT_MS.
-async function chat(messages, { onDelta, maxTokens = 1024 } = {}) {
+async function chat(messages, { onDelta, tools, maxTokens = 1024 } = {}) {
   const { endpoint, auth, model } = config();
   const res = await fetch(endpoint, {
     method: 'POST',
@@ -45,9 +48,13 @@ async function chat(messages, { onDelta, maxTokens = 1024 } = {}) {
       stream: true,
       stream_options: { include_usage: true },
       max_tokens: maxTokens,
-      // this model's template only knows "low" and "high"; anything else means max,
-      // which thinks for ~20s. "low" is ~1 reasoning token and answers in ~2s.
-      reasoning_effort: 'low',
+      ...(tools?.length && { tools }),
+      // this model's template only knows "low" and "high"; anything else means max, which
+      // thinks for ~20s. "low" mostly skips thinking, and then the model's planning leaks into
+      // the reply: it echoes the line it's answering, narrates the tool it's about to call and
+      // reacts to nearly everything. "high" thinks 13-67 tokens, costs about the same and
+      // takes ~0.2s more (~1.7s a call).
+      reasoning_effort: 'high',
     }),
     signal: AbortSignal.timeout(TIMEOUT_MS), // covers reading the stream too, not just connecting
   });
@@ -64,6 +71,7 @@ async function chat(messages, { onDelta, maxTokens = 1024 } = {}) {
   let buffer = '';
   let text = '';
   let usage = null;
+  const calls = []; // by the index the stream gives each tool call; its pieces arrive in order
 
   stream: while (true) {
     const { value, done } = await reader.read();
@@ -91,10 +99,16 @@ async function chat(messages, { onDelta, maxTokens = 1024 } = {}) {
         text += delta.content;
         onDelta?.(delta.content);
       }
+      for (const tc of delta.tool_calls ?? []) {
+        const call = (calls[tc.index ?? 0] ??= { id: '', name: '', args: '' });
+        if (tc.id) call.id = tc.id;
+        if (tc.function?.name) call.name += tc.function.name;
+        if (tc.function?.arguments) call.args += tc.function.arguments;
+      }
     }
   }
 
-  return { text, usage, cost: costOf(usage) };
+  return { text, calls: calls.filter(Boolean), usage, cost: costOf(usage) };
 }
 
 module.exports = { chat };

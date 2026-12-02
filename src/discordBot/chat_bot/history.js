@@ -21,7 +21,16 @@ const anchors = new Map();  // channel id -> id of the oldest message in its win
 // sometimes copies from the "name: text" turns and starts its own reply with
 const SELF = 'avy';
 const ownLabel = new RegExp(`^\\s*${SELF}\\s*:\\s*`, 'i');
-const stripOwnLabel = (text) => text.replace(ownLabel, '');
+
+// One line of avy's reply, tidied before it's sent: the "avy: " label is cut, and a line
+// written as someone else's ("jay: ...") becomes '' so it's left out. When the model skips
+// thinking it sometimes echoes the message it's answering that way, on its own line, before
+// the real reply. `speakers` are the other people's labels in lowercase, from buildHistory.
+function cleanLine(line, speakers) {
+  const lower = line.trimStart().toLowerCase();
+  if (speakers.some((name) => lower.startsWith(name + ':'))) return '';
+  return line.replace(ownLabel, '');
+}
 
 // Goes after the persona in the system prompt: how to read the turns built below.
 const FORMAT_NOTE = `how this chat works:
@@ -98,7 +107,8 @@ function windowFrom(channelId, items) {
 // waited for its reply gets everything since, avy's own replies included, so it knows what
 // it already said.
 // Also returns seenUpTo, the time of the newest message read, to tell which messages were
-// already in front of avy for this reply.
+// already in front of avy for this reply, and speakers, the other people's labels in
+// lowercase, for cleanLine.
 async function buildHistory(client, trigger) {
   const channel = trigger.channel;
   const msgs = await recentMessages(channel, trigger);
@@ -108,19 +118,21 @@ async function buildHistory(client, trigger) {
     .filter((x) => x.text);
 
   const turns = [];
+  const speakers = new Set();
   let lastAuthor = null;
   for (const { msg, text } of windowFrom(channel.id, items)) {
     const isAvy = msg.author.id === client.user.id;
     if (msg.author.id === lastAuthor) {
       turns.at(-1).content += '\n' + text;
     } else {
+      if (!isAvy) speakers.add(speakerName(msg.author).toLowerCase());
       turns.push(isAvy
         ? { role: 'assistant', content: text }
         : { role: 'user', content: `${speakerName(msg.author)}: ${text}` });
     }
     lastAuthor = msg.author.id;
   }
-  return { turns, seenUpTo };
+  return { turns, seenUpTo, speakers: [...speakers] };
 }
 
-module.exports = { buildHistory, render, speakerName, stripOwnLabel, FORMAT_NOTE };
+module.exports = { buildHistory, render, speakerName, cleanLine, FORMAT_NOTE };

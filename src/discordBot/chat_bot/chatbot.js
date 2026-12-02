@@ -1,7 +1,11 @@
 const envDecrypt = require('../../envDecrypt.js');
 const { chat } = require('./llm.js');
-const { buildHistory, render, speakerName, stripOwnLabel, FORMAT_NOTE } = require('./history.js');
+const { buildHistory, render, speakerName, cleanLine, FORMAT_NOTE } = require('./history.js');
 const { createLineSender } = require('./sendLines.js');
+const { TOOLS, isAction, runTool } = require('./tools/index.js');
+
+// model calls per reply, at most; each tool round trip is one more (~1.7s, ~$0.00003)
+const MAX_CALLS = 3;
 
 // avy's persona lives encrypted in the env, followed by the note on how the chat works.
 // Built on first use, like llm.js's config, so a host without the var still boots.
@@ -84,22 +88,50 @@ async function handleChat(client, message) {
 async function answer(client, message) {
   const started = Date.now();
   let seenUpTo = 0;
-  const out = createLineSender(message, stripOwnLabel); // avy shows as typing until it's done
+  let speakers = []; // filled in once the history is read, before any text arrives
+  // avy shows as typing until it's done
+  const out = createLineSender(message, (line) => cleanLine(line, speakers));
 
   try {
     const history = await buildHistory(client, message);
-    seenUpTo = history.seenUpTo;
-    const { usage, cost } = await chat(
-      [{ role: 'system', content: getSystemPrompt() }, ...history.turns],
-      { onDelta: (chunk) => out.push(chunk) }
-    );
+    ({ seenUpTo, speakers } = history);
+    const messages = [{ role: 'system', content: getSystemPrompt() }, ...history.turns];
+    const total = { calls: 0, in: 0, cached: 0, out: 0, cost: 0 };
+    const used = []; // tool calls, for the log
+
+    // The model can ask for tools; avy runs them, hands back the results and asks again,
+    // up to MAX_CALLS times. A last call that still asks for tools is left at that.
+    for (let n = 1; n <= MAX_CALLS; n++) {
+      const { text, calls, usage, cost } = await chat(messages, { tools: TOOLS, onDelta: (chunk) => out.push(chunk) });
+      out.endLine();
+      total.calls++;
+      total.in += usage?.prompt_tokens ?? 0;
+      total.cached += usage?.prompt_tokens_details?.cached_tokens ?? 0;
+      total.out += usage?.completion_tokens ?? 0;
+      total.cost += cost;
+      if (!calls.length || n === MAX_CALLS) break;
+
+      messages.push({
+        role: 'assistant',
+        content: text || null,
+        tool_calls: calls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.args } })),
+      });
+      for (const call of calls) {
+        const result = await runTool(call, { message });
+        used.push(`${call.name}(${call.args.slice(0, 60)})`);
+        messages.push({ role: 'tool', tool_call_id: call.id, content: result });
+      }
+      // Only action tools (like react) and the reply already written: asking again would only
+      // get a second reply tacked on, often a made-up one.
+      if (out.wrote && calls.every((c) => isAction(c.name))) break;
+    }
     const sent = await out.finish('...');
-    addToToday(cost);
+    addToToday(total.cost);
 
     console.log(`[CHAT] ${speakerName(message.author)} in ${message.guild?.name ?? 'dm'}: `
-      + `${history.turns.length} turns, ${sent} msgs, ${Date.now() - started}ms, `
-      + `tokens in ${usage?.prompt_tokens} (cached ${usage?.prompt_tokens_details?.cached_tokens ?? 0}) `
-      + `out ${usage?.completion_tokens}, $${cost.toFixed(6)} `
+      + `${history.turns.length} turns, ${total.calls} calls, tools ${used.join(' ') || '-'}, `
+      + `${sent} msgs, ${Date.now() - started}ms, `
+      + `tokens in ${total.in} (cached ${total.cached}) out ${total.out}, $${total.cost.toFixed(6)} `
       + `(today: ${today.replies} replies, $${today.cost.toFixed(6)})`);
   } catch (err) {
     console.warn('[CHAT ERR]', err);
