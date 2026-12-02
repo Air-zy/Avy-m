@@ -24,8 +24,9 @@ const ownLabel = new RegExp(`^\\s*${SELF}\\s*:\\s*`, 'i');
 
 // One line of avy's reply, tidied before it's sent: the "avy: " label is cut, and so is a
 // copy of someone's message. When the model skips thinking it sometimes starts its reply by
-// echoing the message it's answering as it read it ("jay: @avy yo hows ur day going"),
-// usually on its own line, sometimes with the real reply after it on the same line.
+// echoing the message it's answering as it read it ("jay: @avy yo hows ur day going"), or
+// without the name ("@avy yo hows ur day going"), usually on its own line, sometimes with
+// the real reply after it on the same line.
 // A line that was only an echo comes back blank, and the line sender leaves it out.
 // `echoes` are the other people's lines as the model read them, lowercase, from buildHistory.
 function cleanLine(line, echoes) {
@@ -127,8 +128,11 @@ async function buildHistory(client, trigger) {
   for (const { msg, text } of windowFrom(channel.id, items)) {
     const isAvy = msg.author.id === client.user.id;
     if (!isAvy) {
-      for (const line of text.split('\n')) {
-        if (line.trim()) echoes.add(`${speakerName(msg.author)}: ${line.trim()}`.toLowerCase());
+      for (const line of text.split('\n').map((l) => l.trim().toLowerCase()).filter(Boolean)) {
+        echoes.add(`${speakerName(msg.author).toLowerCase()}: ${line}`);
+        // without the name too, but only lines that @ avy: avy never @s itself, so a real
+        // reply can't start with one of those
+        if (line.includes('@' + SELF)) echoes.add(line);
       }
     }
     if (msg.author.id === lastAuthor) {

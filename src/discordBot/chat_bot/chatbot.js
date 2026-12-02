@@ -3,9 +3,14 @@ const { chat } = require('./llm.js');
 const { buildHistory, render, speakerName, cleanLine, FORMAT_NOTE } = require('./history.js');
 const { createLineSender } = require('./sendLines.js');
 const { TOOLS, isAction, runTool } = require('./tools/index.js');
+const { isMuted } = require('./mutes.js');
 
 // model calls per reply, at most; each tool round trip is one more (~1.7s, ~$0.00003)
 const MAX_CALLS = 3;
+
+// A line that's a tool call written out as text ("mute(5)", "[react: 👁️]"): when the model
+// skips thinking it sometimes writes the call down as well as making it. Left out of the reply.
+const toolCallText = new RegExp(`^\\s*\\[?\\s*(${TOOLS.map((t) => t.function.name).join('|')})\\s*[(:]`, 'i');
 
 // avy's persona lives encrypted in the env, followed by the note on how the chat works.
 // Built on first use, like llm.js's config, so a host without the var still boots.
@@ -67,6 +72,10 @@ async function handleChat(client, message) {
     console.log(`[CHAT] ${name}: message for avy had no text, skipped`);
     return;
   }
+  if (isMuted(message.author.id)) {
+    console.log(`[CHAT] ${name}: muted, ignored`);
+    return;
+  }
   if (!underLimit(message.author.id)) {
     console.log(`[CHAT] ${name}: over ${USER_LIMIT} messages a minute, ignored`);
     return;
@@ -96,7 +105,7 @@ async function answer(client, message) {
   let seenUpTo = 0;
   let echoes = []; // filled in once the history is read, before any text arrives
   // avy shows as typing until it's done
-  const out = createLineSender(message, (line) => cleanLine(line, echoes));
+  const out = createLineSender(message, (line) => (toolCallText.test(line) ? '' : cleanLine(line, echoes)));
 
   try {
     const history = await buildHistory(client, message);
