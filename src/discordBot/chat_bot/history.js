@@ -33,11 +33,11 @@ function cleanLine(line, speakers) {
 }
 
 // Goes after the persona in the system prompt: how to read the turns built below.
-const FORMAT_NOTE = `how this chat works:
-- it's a discord group chat. messages come in as "name: message", and several people can be talking.
-- reply as ${SELF} only, with no name in front, and never write lines for anyone else.
-- each line you write is sent as its own discord message.
-- "@name" means someone was mentioned. [image: x] or [file: x] means someone sent something you can't see.`;
+// Kept short (~60 tokens): a wordier 92-token version tested no better.
+const FORMAT_NOTE = `discord group chat. messages come as "name: message".
+- reply as ${SELF} only, no name in front, never write lines for others.
+- each line you write is sent as its own message.
+- [image: x] or [file: x] is something you cant see.`;
 
 function speakerName(user) {
   // NFKC turns 𝓯𝓪𝓷𝓬𝔂 letters back into plain ones
