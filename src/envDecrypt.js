@@ -15,7 +15,8 @@ function getSecondStackFrame() {
 }
 
 function envDecrypt(key, ciphertext) {
-  console.log("[env req] ", getSecondStackFrame())
+  // which file asked for a secret; off unless ENV_DEBUG=1, it fills the console otherwise
+  if (process.env.ENV_DEBUG === '1') console.log("[env req] ", getSecondStackFrame())
   if (key == null) {
     throw new Error("envDecrypt error: `key` is null or undefined");
   }
