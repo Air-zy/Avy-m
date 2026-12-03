@@ -164,7 +164,7 @@
   },
   {
     "name": "chess",
-    "description": "play chess against Cynical (air's engine). everyone in the chat moves as one team",
+    "description": "play chess against avy. everyone in the chat moves as one team",
     "integration_types": [0, 1],
     "contexts": [0, 1, 2],
     "options": [

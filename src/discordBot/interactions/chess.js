@@ -1,7 +1,7 @@
-// /chess [side]: the chat plays Cynical (air's engine, on its own server) as one team. Anyone who can see the
-// board can move: "make a move" opens a box to type it in. The game lives in the message itself (moves in
-// the embed, side in the footer), so restarts don't lose it: every click replays the moves with chess.js,
-// checks the move, and edits the message.
+// /chess [side]: the chat plays Avy as one team (its moves come from air's engine, on its own server).
+// Anyone who can see the board can move: "make a move" opens a box to type it in. The game lives in the
+// message itself (moves in the embed, side in the footer), so restarts don't lose it: every click replays
+// the moves with chess.js, checks the move, and edits the message.
 // The board picture is drawn here (modules/chessBoard.js, ~10 ms) and attached to every edit, so it shows up
 // together with the move.
 const { MessageFlags } = require('discord.js');
@@ -13,15 +13,15 @@ const THINK_MS = 1000;
 const log = (...a) => console.log('[chess]', ...a);
 
 // ---------- the engine ----------
-// url + key live encrypted in the env (CYNICAL_URL, CYNICAL_KEY); decrypted on first use so a host
+// url + key live encrypted in the env (AVYCHESS_URL, AVYCHESS_KEY); decrypted on first use so a host
 // without them still boots
 let cfg;
 const config = () => (cfg ??= {
-  url: envDecrypt(process.env.avyKey, process.env.CYNICAL_URL),
-  key: envDecrypt(process.env.avyKey, process.env.CYNICAL_KEY),
+  url: envDecrypt(process.env.avyKey, process.env.AVYCHESS_URL),
+  key: envDecrypt(process.env.avyKey, process.env.AVYCHESS_KEY),
 });
 
-// The whole game goes every time: Cynical reads the team's strength from its moves. The same game id + a longer
+// The whole game goes every time: the engine reads the team's strength from its moves. The same game id + a longer
 // move list keeps its hash tables warm on the server; from the start position its opening book answers at once.
 async function engineMove(moves, gameId) {
   const { url, key } = config();
@@ -39,16 +39,16 @@ async function engineMove(moves, gameId) {
 
 const tripped = (e) => (e.name === 'TimeoutError' ? 'took too long' : e.cause ? "can't reach it" : e.message).slice(0, 100);
 
-// "+0.6" / "mate in 3", from Cynical's side
+// "+0.6" / "mate in 3", from Avy's side
 function evalLine(r) {
   const s = r.score || {};
   const v = s.mate != null ? (s.mate > 0 ? `mate in ${s.mate}` : `getting mated in ${-s.mate}`)
     : s.cp != null ? `${s.cp >= 0 ? '+' : ''}${(s.cp / 100).toFixed(1)}` : '?';
-  return `\n-# Cynical thinks it's ${v} for itself · ${r.book ? 'from its opening book' : `depth ${r.depth}`}`;
+  return `\n-# Avy's eval: ${v} · ${r.book ? 'opening book' : `depth ${r.depth}`}`;
 }
 
 // ---------- the game, read back from the message ----------
-const footer = (side, resigned) => `Cynical47 · ${THINK_MS / 1000}s a move · the team plays ${side}${resigned ? ' · the team resigned' : ''}`;
+const footer = (side, resigned) => `${THINK_MS / 1000}s a move · the team plays ${side}${resigned ? ' · the team resigned' : ''}`;
 
 function movetext(sans) {
   return sans.map((san, i) => (i % 2 ? ` ${san}` : `${i ? ' ' : ''}${i / 2 + 1}. ${san}`)).join('');
@@ -68,8 +68,8 @@ function readGame(message) {
 
 // the result line, or null while the game goes on
 function ending({ chess, side, resigned }) {
-  if (resigned) return 'the team resigned. gg Cynical';
-  if (chess.isCheckmate()) return chess.turn() === side[0] ? 'checkmate. Cynical wins 💀' : 'CHECKMATE!! the chat beat Cynical 🎉';
+  if (resigned) return 'the team resigned. gg Avy';
+  if (chess.isCheckmate()) return chess.turn() === side[0] ? 'checkmate. Avy wins 💀' : 'CHECKMATE!! the chat beat Avy 🎉';
   if (chess.isStalemate()) return 'stalemate, draw';
   if (chess.isInsufficientMaterial()) return 'draw, not enough pieces left to mate';
   if (chess.isThreefoldRepetition()) return 'draw by repetition';
@@ -88,7 +88,7 @@ function boardPng({ chess, side }) {
 
 function boardEmbed({ chess, side, resigned }) {
   return {
-    title: `the chat (${side}) vs Cynical`,
+    title: `the chat (${side}) vs Avy`,
     description: movetext(chess.history()) || undefined,
     image: { url: 'attachment://board.png' },
     footer: { text: footer(side, resigned) },
@@ -97,7 +97,7 @@ function boardEmbed({ chess, side, resigned }) {
 }
 
 // The whole message for this game. The buttons follow from the game: over -> rematch, the team's turn ->
-// make a move, Cynical's turn (its last try failed) -> poke it.
+// make a move, Avy's turn (the engine's last try failed) -> poke Avy.
 function view(game, status, { thinking = false, confirm = false } = {}) {
   const { chess, side } = game;
   const ply = chess.history().length;
@@ -107,7 +107,7 @@ function view(game, status, { thinking = false, confirm = false } = {}) {
   else if (ending(game)) components = [row(button(`chess:again:${side}`, 'rematch', 1, '🔁'))];
   else if (confirm) components = [row(button(`chess:resign_yes:${ply}`, 'yes, resign', 4), button(`chess:resign_no:${ply}`, 'nvm', 2))];
   else if (chess.turn() === side[0]) components = [row(button(`chess:type:${ply}`, 'make a move', 1, '♟️'), resign)];
-  else components = [row(button(`chess:poke:${ply}`, 'poke Cynical', 1, '👉'), resign)];
+  else components = [row(button(`chess:poke:${ply}`, 'poke Avy', 1, '👉'), resign)];
   return {
     content: status.slice(0, 2000), embeds: [boardEmbed(game)], components, allowedMentions: { parse: [] },
     files: [{ attachment: boardPng(game), name: 'board.png' }], attachments: [], // [] drops the last board
@@ -136,8 +136,8 @@ function parseMove(chess, text) {
 const ephemeral = (interaction, content) => interaction.reply({ content, flags: MessageFlags.Ephemeral });
 const lanMove = (lan) => ({ from: lan.slice(0, 2), to: lan.slice(2, 4), promotion: lan[4] });
 
-// Cynical's turn, after the message already says it's thinking. `lead` starts the status line.
-async function cynicalTurn(interaction, game, gameId, lead) {
+// Avy's turn, after the message already says it's thinking. `lead` starts the status line.
+async function avyTurn(interaction, game, gameId, lead) {
   const { chess } = game;
   let r, m;
   try {
@@ -145,16 +145,16 @@ async function cynicalTurn(interaction, game, gameId, lead) {
     m = chess.move(lanMove(r.bestmove));
   } catch (e) {
     log(`engine (${gameId || 'new game'}):`, e.message);
-    return interaction.editReply(view(game, `${lead}Cynical tripped (${tripped(e)}), poke it to try again`));
+    return interaction.editReply(view(game, `${lead}Avy tripped (${tripped(e)}), poke Avy to try again`));
   }
   const end = ending(game);
   if (end) log(`${gameId}: ${end}`);
-  return interaction.editReply(view(game, `${lead}Cynical: **${m.san}**${end ? `\n${end}` : evalLine(r)}`));
+  return interaction.editReply(view(game, `${lead}Avy: **${m.san}**${end ? `\n${end}` : evalLine(r)}`));
 }
 
 async function teamMove(interaction, game, lan) {
   const { chess, side } = game;
-  if (chess.turn() !== side[0]) return ephemeral(interaction, "it's Cynical's turn, poke it");
+  if (chess.turn() !== side[0]) return ephemeral(interaction, "it's Avy's turn, hit poke");
   let m;
   try { m = chess.move(lanMove(lan)); } catch { return ephemeral(interaction, "that's not a legal move here, pick again"); }
   const by = `<@${interaction.user.id}> played **${m.san}**`;
@@ -163,16 +163,16 @@ async function teamMove(interaction, game, lan) {
     log(`avy-${interaction.message.id}: ${end}`);
     return interaction.update(view(game, `${by}\n${end}`));
   }
-  await interaction.update(view(game, `${by} · Cynical is thinking...`, { thinking: true }));
-  return cynicalTurn(interaction, game, `avy-${interaction.message.id}`, `${by} · `);
+  await interaction.update(view(game, `${by} · Avy is thinking...`, { thinking: true }));
+  return avyTurn(interaction, game, `avy-${interaction.message.id}`, `${by} · `);
 }
 
 async function start(interaction, side) {
   const game = { chess: new Chess(), side };
   log(`new game, team plays ${side}, from user ${interaction.user.id}`);
   if (side === 'white') return interaction.reply(view(game, 'new game! anyone here can move, hit make a move 👇'));
-  await interaction.reply(view(game, 'new game! Cynical plays white, thinking...', { thinking: true }));
-  return cynicalTurn(interaction, game, null, '');
+  await interaction.reply(view(game, 'new game! Avy plays white, thinking...', { thinking: true }));
+  return avyTurn(interaction, game, null, '');
 }
 
 // ---------- discord ----------
@@ -208,16 +208,16 @@ module.exports.component = async (interaction) => {
       return await teamMove(interaction, game, m.lan);
     }
     if (action === 'poke') {
-      if (game.chess.turn() === game.side[0]) return await ephemeral(interaction, "it's the team's move, not Cynical's");
-      await interaction.update(view(game, 'Cynical is thinking...', { thinking: true }));
-      return await cynicalTurn(interaction, game, `avy-${id}`, '');
+      if (game.chess.turn() === game.side[0]) return await ephemeral(interaction, "it's the team's move, not Avy's");
+      await interaction.update(view(game, 'Avy is thinking...', { thinking: true }));
+      return await avyTurn(interaction, game, `avy-${id}`, '');
     }
     if (action === 'resign') return await interaction.update(view(game, 'resign for the whole chat? 😳', { confirm: true }));
     if (action === 'resign_no') return await interaction.update(view(game, 'ok, still playing'));
     if (action === 'resign_yes') {
       game.resigned = true;
       log(`avy-${id}: resigned by ${interaction.user.id}`);
-      return await interaction.update(view(game, `<@${interaction.user.id}> resigned for the team. gg Cynical`));
+      return await interaction.update(view(game, `<@${interaction.user.id}> resigned for the team. gg Avy`));
     }
   } finally {
     busy.delete(id);
