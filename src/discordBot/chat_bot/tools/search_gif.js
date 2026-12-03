@@ -8,10 +8,9 @@ const normalize = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9\s]/g, '
 // gifsnap's own order is loose (its top "facepalm" was a sad baby sticker), and titles are
 // all there is to go on: the whole phrase in a title counts most, then each of its words,
 // then gifsnap's rank.
-function score(query, gif, rank) {
-  const q = normalize(query);
+// `q` is the normalized query, and `words` its words of 2+ letters.
+function score(q, words, gif, rank) {
   const title = normalize(gif.title);
-  const words = q.split(' ').filter((w) => w.length >= 2);
   return (title.includes(q) ? 30 : 0) + 4 * words.filter((w) => title.includes(w)).length + (FETCH - rank);
 }
 
@@ -43,9 +42,11 @@ module.exports = {
     const gifs = ((await res.json()).data ?? []).filter((g) => g?.url);
     if (!gifs.length) return 'no gifs found';
 
+    const nq = normalize(q);
+    const words = nq.split(' ').filter((w) => w.length >= 2);
     const seen = new Set();
     const best = gifs
-      .map((gif, i) => ({ gif, url: directUrl(gif.url), score: score(q, gif, i) }))
+      .map((gif, i) => ({ gif, url: directUrl(gif.url), score: score(nq, words, gif, i) }))
       .sort((a, b) => b.score - a.score)
       .filter(({ url }) => !seen.has(url) && seen.add(url))
       .slice(0, SHOW);

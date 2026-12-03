@@ -8,6 +8,9 @@ const { currentMeme } = require('../modules/memeStatus.js');
 const { fetchMedia } = require('./tomp4.js');
 
 const CAP = 15 * 1024 * 1024; // discord.js holds 2-3x the file in memory while uploading, on a 512MB box
+// The biggest file to attach where discord's upload limit is `limit`. Without one it's 10MB,
+// the limit in servers without boosts and in DMs.
+const uploadCap = (limit) => Math.min(limit || 10 << 20, CAP);
 const COOLDOWN_MS = 15000;
 const log = (...a) => console.log('[video]', ...a);
 
@@ -51,6 +54,8 @@ function footer(c, { link = false } = {}) {
   // <> keeps discord from making a second embed for the source link
   return link ? `-# [${bits}](<${c.url}>)` : `-# ${bits}`;
 }
+// A video post, told apart by the footer line above. Avy's chat leaves these out of its history.
+const isVideoPost = (content) => /^-# \[?(tiktok|youtube|x)( · |\]|$)/m.test(content);
 
 const fixer = (c) => (c.platform === 'tiktok' ? `https://tnktok.com/@${c.author}/video/${c.id}` : `https://fixupx.com/i/status/${c.id}`);
 const asFile = (c, buf, from) => ({ content: footer(c, { link: true }), files: [new AttachmentBuilder(buf, { name: `${c.platform}_${c.id}.mp4` })], how: `attached ${(buf.length / 1048576).toFixed(1)}MB from ${from}` });
@@ -138,7 +143,7 @@ module.exports = async (interaction) => {
 };
 
 async function run(interaction, q, fromStatus) {
-  const cap = Math.min(interaction.attachmentSizeLimit || 10 << 20, CAP);
+  const cap = uploadCap(interaction.attachmentSizeLimit);
   const channelId = interaction.channelId || interaction.user.id;
   const got = await pick(q, { channelId, cap, who: `user ${interaction.user.id}` });
   if (got.error) { await interaction.editReply(got.error); return; }
@@ -184,4 +189,4 @@ async function pick(q, { channelId, cap, who }) {
   return { error: `found stuff for "${q}" but none of it would load, try again in a bit` };
 }
 
-Object.assign(module.exports, { cooldown, pick, queued, CAP });
+Object.assign(module.exports, { cooldown, pick, queued, uploadCap, isVideoPost });

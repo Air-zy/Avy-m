@@ -4,10 +4,26 @@
 // don't each become a message. A ``` code block is held until it closes and sent whole.
 // It also shows avy typing from the moment it's created until finish() or stop().
 const MIN_CHARS = 40;
+// After this many messages the rest of the reply goes out together as one last message, so a
+// long answer doesn't flood the channel (a news reply was 13 messages).
+const MAX_MESSAGES = 5;
 // the model's text never pings anyone: no @everyone, roles or users
 const allowedMentions = { parse: [], repliedUser: true };
 
 const isFence = (line) => /^\s*```/.test(line) && (line.match(/```/g) || []).length === 1;
+
+// Cuts text into pieces that fit Discord's 2000 character limit, at a line break when it can.
+function pieces(text) {
+  const out = [];
+  while (text.length > 2000) {
+    let cut = text.lastIndexOf('\n', 2000);
+    if (cut <= 0) cut = 2000;
+    out.push(text.slice(0, cut));
+    text = text.slice(cut).replace(/^\n/, '');
+  }
+  out.push(text);
+  return out.filter((p) => p.trim());
+}
 
 // `cleanLine` tidies each line outside code blocks before it's used; a line it turns into ''
 // is left out.
@@ -15,8 +31,10 @@ function createLineSender(message, cleanLine = (line) => line) {
   let pending = '';   // streamed text that hasn't reached a newline yet
   let group = '';     // finished lines waiting to reach MIN_CHARS
   let fence = null;   // an open code block
-  let kept = 0;       // lines with text that made it past cleanLine
+  let wrote = false;  // whether any line with text made it past cleanLine
   let sent = 0;
+  let posts = 0;      // messages handed to send() so far, before any 2000 character split
+  let overflow = '';  // lines past the first MAX_MESSAGES - 1 messages, sent together by drain()
   let queued = 0;     // messages waiting their turn to be sent
   let failed = null;
   let queue = Promise.resolve();
@@ -32,8 +50,27 @@ function createLineSender(message, cleanLine = (line) => line) {
   }
   typing();
 
-  // Sends run one at a time, in order, without holding up the stream.
+  // One message per call while the reply is short; past that, lines pile up in overflow.
+  // A blank line is kept inside overflow, where it's the break between paragraphs.
   function post(raw) {
+    if (posts < MAX_MESSAGES - 1) {
+      if (!raw.trim()) return;
+      posts++;
+      send(raw);
+    } else if (raw.trim() || overflow) {
+      overflow = overflow ? overflow + '\n' + raw : raw;
+    }
+  }
+  async function drain() {
+    post(group);
+    group = '';
+    send(overflow);
+    overflow = '';
+    await queue;
+  }
+
+  // Sends run one at a time, in order, without holding up the stream.
+  function send(raw) {
     const text = raw.trimEnd();
     if (!text.trim()) return;
     queued++;
@@ -41,8 +78,7 @@ function createLineSender(message, cleanLine = (line) => line) {
       queued--;
       if (failed) return;
       try {
-        for (let i = 0; i < text.length; i += 2000) {
-          const content = text.slice(i, i + 2000);
+        for (const content of pieces(text)) {
           // in servers the first message replies to the ping so it's clear who avy is answering
           if (sent === 0 && message.inGuild()) await message.reply({ content, allowedMentions });
           else await message.channel.send({ content, allowedMentions });
@@ -65,13 +101,13 @@ function createLineSender(message, cleanLine = (line) => line) {
       post(group);
       group = '';
       fence = line;
-      kept++;
+      wrote = true;
       return;
     }
     if (line.trim()) {
       line = cleanLine(line);
       if (!line.trim()) return;
-      kept++;
+      wrote = true;
     }
     group = group ? group + '\n' + line : line;
     if (group.length >= MIN_CHARS || !line.trim()) { post(group); group = ''; }
@@ -94,14 +130,10 @@ function createLineSender(message, cleanLine = (line) => line) {
     },
     // sends the lines held back so far and waits until everything is out, so something a
     // tool posts lands after the text written before it
-    async drain() {
-      post(group);
-      group = '';
-      await queue;
-    },
+    drain,
     // whether any of the reply so far is worth sending (cleanLine may have dropped it all)
     get wrote() {
-      return kept > 0;
+      return wrote;
     },
     // after the stream ends: sends whatever's left, waits for every send, and returns how
     // many messages went out. `fallback` is sent if the reply turned out empty.
@@ -109,9 +141,8 @@ function createLineSender(message, cleanLine = (line) => line) {
       stop();
       if (pending) takeLine(pending);
       if (fence !== null) post(fence + '\n```'); // the model never closed it
-      post(group);
-      await queue;
-      if (!sent && !failed && fallback) { post(fallback); await queue; }
+      await drain();
+      if (!sent && !failed && fallback) { send(fallback); await queue; }
       if (failed) throw failed;
       return sent;
     },

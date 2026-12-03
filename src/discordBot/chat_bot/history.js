@@ -4,6 +4,7 @@
 // where each channel's window starts. Without the MessageContent intent, other people's
 // server messages arrive with no text unless they @ or reply to avy; those are skipped, and
 // the same code sees whole conversations once the intent is back.
+const { isVideoPost } = require('../interactions/video.js');
 
 // The window starts at a fixed oldest message and grows from KEEP to KEEP + SLACK messages
 // before jumping back to KEEP. The start of the prompt then stays identical for SLACK
@@ -21,7 +22,8 @@ const anchors = new Map();  // channel id -> id of the oldest message in its win
 // sometimes copies from the "name: text" turns and starts its own reply with
 const SELF = 'avy';
 const ownLabel = new RegExp(`^\\s*${SELF}\\s*:\\s*`, 'i');
-// what render() writes for things the model can't see, and for avy's own video posts
+// what render() writes for things the model can't see, plus "[sent a video]", which the model
+// copied when avy's own video posts were shown that way
 const MARKER = /\[(image|file|sticker): [^\]]*\]|\[sent a video\]/i;
 
 // One line of avy's reply, tidied before it's sent: the "avy: " label is cut, and so is a
@@ -30,8 +32,8 @@ const MARKER = /\[(image|file|sticker): [^\]]*\]|\[sent a video\]/i;
 // without the name ("@avy yo hows ur day going"), usually on its own line, sometimes with
 // the real reply after it on the same line.
 // A line that was only an echo comes back blank, and the line sender leaves it out.
-// A line with one of the markers the history uses ("[file: x.mp4]", "[sent a video]") is a
-// fake post: avy can't attach anything by writing it, so the whole line comes back blank too.
+// A line with one of the MARKERs ("[file: x.mp4]", "[sent a video]") is a fake post: avy
+// can't attach anything by writing it, so the whole line comes back blank too.
 // `echoes` are the other people's lines as the model read them, lowercase, from buildHistory.
 function cleanLine(line, echoes) {
   if (MARKER.test(line)) return '';
@@ -80,15 +82,12 @@ function readableText(client, msg) {
     .trim();
 }
 
-// A video avy posted (with send_video or /video) has a "-# tiktok · @who · 3d ago" line, and
-// is left out of the history. Whatever stands for it in avy's own turns gets copied: shown
-// the post, the model wrote it out as text to fake another video, and shown "[sent a video]"
-// it wrote that instead of calling the tool (3 of 4 times).
-const VIDEO_POST = /^-# \[?(tiktok|youtube|x)( · |\]|$)/m;
-
 // One message as the model reads it, or '' if there's nothing to read.
+// A video avy posted (with send_video or /video) is left out. Whatever stands for it in
+// avy's own turns gets copied: shown the post, the model wrote it out as text to fake another
+// video, and shown "[sent a video]" it wrote that instead of calling the tool (3 of 4 times).
 function render(client, msg) {
-  if (msg.author.id === client.user.id && VIDEO_POST.test(msg.content)) return '';
+  if (msg.author.id === client.user.id && isVideoPost(msg.content)) return '';
   let text = readableText(client, msg);
   const replyTo = msg.mentions.repliedUser;
   if (replyTo && replyTo.id !== client.user.id && msg.author.id !== client.user.id) {
@@ -140,28 +139,29 @@ async function buildHistory(client, trigger) {
 
   const turns = [];
   const echoes = new Set();
+  // as "name: line", and without the name too for lines that @ avy: avy never @s itself, so
+  // a real reply can't start with one of those
+  const addEchoes = (name, text) => {
+    const who = name.toLowerCase();
+    for (const line of text.split('\n').map((l) => l.trim().toLowerCase()).filter(Boolean)) {
+      echoes.add(`${who}: ${line}`);
+      if (line.includes('@' + SELF)) echoes.add(line);
+    }
+  };
   let lastAuthor = null;
   let lastText = null; // the run's latest message, and how many times in a row it was sent
   let repeats = 1;
   let unrepeated = ''; // the turn's content up to that message, before any "(xN)"
   for (const { msg, text } of windowFrom(channel.id, items)) {
     const isAvy = msg.author.id === client.user.id;
-    if (!isAvy) {
-      for (const line of text.split('\n').map((l) => l.trim().toLowerCase()).filter(Boolean)) {
-        echoes.add(`${speakerName(msg.author).toLowerCase()}: ${line}`);
-        // without the name too, but only lines that @ avy: avy never @s itself, so a real
-        // reply can't start with one of those
-        if (line.includes('@' + SELF)) echoes.add(line);
-      }
-    }
+    const name = speakerName(msg.author);
+    if (!isAvy) addEchoes(name, text);
     const turn = turns.at(-1);
     if (msg.author.id === lastAuthor && !isAvy && text === lastText) {
       // the same message again: "hi (x3)" rather than three lines of it. Not for avy's own
       // turns, so the model doesn't pick up writing "(x3)" itself.
       turn.content = `${unrepeated} (x${++repeats})`;
-      const echo = `${text} (x${repeats})`.toLowerCase();
-      echoes.add(`${speakerName(msg.author).toLowerCase()}: ${echo}`);
-      if (echo.includes('@' + SELF)) echoes.add(echo);
+      addEchoes(name, `${text} (x${repeats})`);
       continue;
     }
     if (msg.author.id === lastAuthor) {
@@ -169,7 +169,7 @@ async function buildHistory(client, trigger) {
     } else {
       turns.push(isAvy
         ? { role: 'assistant', content: text }
-        : { role: 'user', content: `${speakerName(msg.author)}: ${text}` });
+        : { role: 'user', content: `${name}: ${text}` });
     }
     lastAuthor = msg.author.id;
     lastText = text;

@@ -1,8 +1,6 @@
 const search = require('../../modules/videoSearch.js');
-const { cooldown, pick, queued, CAP } = require('../../interactions/video.js');
-
-// discord's upload limit for a server without boosts, and for DMs
-const UPLOAD_LIMIT = 10 << 20;
+const { cooldown, pick, queued, uploadCap } = require('../../interactions/video.js');
+const { speakerName } = require('../history.js');
 
 module.exports = {
   schema: {
@@ -23,11 +21,11 @@ module.exports = {
     const q = search.canon(String(query ?? '')).slice(0, 100);
     if (!q) return 'no query given';
     const wait = cooldown(message.author.id);
-    if (wait) return `${message.author.displayName} has to wait ${wait}s for another video`;
+    if (wait) return `${speakerName(message.author)} has to wait ${wait}s for another video`;
 
     const job = queued(() => pick(q, {
       channelId: message.channelId,
-      cap: Math.min(UPLOAD_LIMIT, CAP),
+      cap: uploadCap(),
       who: `chat ${message.author.id}`,
     }));
     if (!job) return "busy finding someone else's video, try again in a minute";
