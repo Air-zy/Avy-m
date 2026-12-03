@@ -161,5 +161,24 @@
         "max_length": 100
       }
     ]
+  },
+  {
+    "name": "chess",
+    "description": "play chess against Cynical (air's engine). everyone in the chat moves as one team",
+    "integration_types": [0, 1],
+    "contexts": [0, 1, 2],
+    "options": [
+      {
+        "name": "side",
+        "description": "which color the chat plays (default white)",
+        "type": 3,
+        "required": false,
+        "choices": [
+          { "name": "white", "value": "white" },
+          { "name": "black", "value": "black" },
+          { "name": "random", "value": "random" }
+        ]
+      }
+    ]
   }
 ]

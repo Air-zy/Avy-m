@@ -52,8 +52,8 @@ client.on('clientReady', async () => {
 })
 
 client.on('interactionCreate', async (interaction) => {
-  // dropdowns and pop-up forms: custom_id "restyle:<key>" goes to interactions/restyle.js's .component
-  if (interaction.isStringSelectMenu() || interaction.isModalSubmit()) {
+  // dropdowns, buttons and pop-up forms: custom_id "restyle:<key>" goes to interactions/restyle.js's .component
+  if (interaction.isStringSelectMenu() || interaction.isButton() || interaction.isModalSubmit()) {
     const name = interaction.customId.split(':')[0];
     if (!/^[a-z_]+$/.test(name)) return;
     try {
