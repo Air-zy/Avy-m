@@ -1,6 +1,7 @@
 // /chess [side]: the chat plays Cynical (air's engine, on its own server) as one team. Anyone who can see the
-// board can move. The game lives in the message itself (moves in the embed, side in the footer), so restarts
-// don't lose it: every click replays the moves with chess.js, checks the move, and edits the message.
+// board can move: "make a move" opens a box to type it in. The game lives in the message itself (moves in
+// the embed, side in the footer), so restarts don't lose it: every click replays the moves with chess.js,
+// checks the move, and edits the message.
 // The board picture is lichess's fen.gif, so discord fetches it and nothing gets uploaded.
 const { MessageFlags } = require('discord.js');
 const { Chess } = require('chess.js');
@@ -75,43 +76,8 @@ function ending({ chess, side, resigned }) {
 }
 
 // ---------- the message ----------
-const NAMES = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
 const row = (...components) => ({ type: 1, components });
 const button = (custom_id, label, style, emoji) => ({ type: 2, custom_id, label, style, ...(emoji && { emoji: { name: emoji } }) });
-
-function option(m) {
-  const what = m.flags.includes('k') ? 'castle kingside' : m.flags.includes('q') ? 'castle queenside'
-    : `${NAMES[m.piece]} ${m.from} → ${m.to}${m.captured ? `, takes the ${NAMES[m.captured]}` : ''}${m.promotion ? `, becomes a ${NAMES[m.promotion]}` : ''}`;
-  return { label: m.san, value: m.lan, description: what };
-}
-
-// Every legal move, in up to 4 dropdowns of 25: pawns / knights + bishops / rooks + queen / king when they fit,
-// otherwise piece by piece packed together, otherwise just the list cut in 4 (over 100 legal moves never
-// happens in a real game, and "type a move" still takes any move)
-function moveMenus(chess) {
-  const ply = chess.history().length;
-  const moves = chess.moves({ verbose: true });
-  const of = (pieces) => moves.filter((m) => pieces.includes(m.piece));
-  let menus = ['p', 'nb', 'rq', 'k'].map(of).filter((g) => g.length);
-  if (menus.some((g) => g.length > 25)) {
-    menus = [];
-    for (const g of [...'pnbrqk'].map(of).filter((g) => g.length)) {
-      const last = menus.at(-1);
-      if (last && last.length + g.length <= 25) last.push(...g);
-      else for (let i = 0; i < g.length; i += 25) menus.push(g.slice(i, i + 25));
-    }
-  }
-  if (menus.length > 4) {
-    const all = moves.slice(0, 100), n = Math.ceil(all.length / 4);
-    menus = [0, 1, 2, 3].map((i) => all.slice(i * n, i * n + n)).filter((g) => g.length);
-  }
-  return menus.map((g, i) => row({
-    type: 3,
-    custom_id: `chess:mv:${ply}:${i}`,
-    placeholder: `${[...new Set(g.map((m) => NAMES[m.piece]))].join(' / ')} moves`,
-    options: g.map(option),
-  }));
-}
 
 function boardEmbed({ chess, side, resigned }) {
   const last = chess.history({ verbose: true }).at(-1);
@@ -126,7 +92,7 @@ function boardEmbed({ chess, side, resigned }) {
 }
 
 // The whole message for this game. The buttons follow from the game: over -> rematch, the team's turn ->
-// the move menus, Cynical's turn (its last try failed) -> poke it.
+// make a move, Cynical's turn (its last try failed) -> poke it.
 function view(game, status, { thinking = false, confirm = false } = {}) {
   const { chess, side } = game;
   const ply = chess.history().length;
@@ -135,7 +101,7 @@ function view(game, status, { thinking = false, confirm = false } = {}) {
   if (thinking) components = [];
   else if (ending(game)) components = [row(button(`chess:again:${side}`, 'rematch', 1, '🔁'))];
   else if (confirm) components = [row(button(`chess:resign_yes:${ply}`, 'yes, resign', 4), button(`chess:resign_no:${ply}`, 'nvm', 2))];
-  else if (chess.turn() === side[0]) components = [...moveMenus(chess), row(button(`chess:type:${ply}`, 'type a move', 2, '⌨️'), resign)];
+  else if (chess.turn() === side[0]) components = [row(button(`chess:type:${ply}`, 'make a move', 1, '♟️'), resign)];
   else components = [row(button(`chess:poke:${ply}`, 'poke Cynical', 1, '👉'), resign)];
   return { content: status.slice(0, 2000), embeds: [boardEmbed(game)], components, allowedMentions: { parse: [] } };
 }
@@ -196,7 +162,7 @@ async function teamMove(interaction, game, lan) {
 async function start(interaction, side) {
   const game = { chess: new Chess(), side };
   log(`new game, team plays ${side}, from user ${interaction.user.id}`);
-  if (side === 'white') return interaction.reply(view(game, 'new game! anyone here can move, pick from the menus 👇'));
+  if (side === 'white') return interaction.reply(view(game, 'new game! anyone here can move, hit make a move 👇'));
   await interaction.reply(view(game, 'new game! Cynical plays white, thinking...', { thinking: true }));
   return cynicalTurn(interaction, game, null, '');
 }
@@ -225,12 +191,12 @@ module.exports.component = async (interaction) => {
   if (busy.has(id)) return ephemeral(interaction, 'hold up, a move is already going in');
   busy.add(id);
   try {
-    if (action === 'mv') return await teamMove(interaction, game, interaction.values[0]);
     if (action === 'type') return await interaction.showModal(typeModal(ply));
     if (action === 'typed') {
       const text = interaction.fields.getTextInputValue('move').trim();
       const m = parseMove(game.chess, text);
-      if (!m) return await ephemeral(interaction, `"${text.slice(0, 20)}" isn't a legal move here (or it could mean two moves)`);
+      const legal = game.chess.moves().join(', ');
+      if (!m) return await ephemeral(interaction, `"${text.slice(0, 20)}" isn't a legal move here (or it could mean two)\n-# legal: ${legal}`.slice(0, 2000));
       return await teamMove(interaction, game, m.lan);
     }
     if (action === 'poke') {
