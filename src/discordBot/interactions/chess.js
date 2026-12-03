@@ -2,10 +2,12 @@
 // board can move: "make a move" opens a box to type it in. The game lives in the message itself (moves in
 // the embed, side in the footer), so restarts don't lose it: every click replays the moves with chess.js,
 // checks the move, and edits the message.
-// The board picture is lichess's fen.gif, so discord fetches it and nothing gets uploaded.
+// The board picture is drawn here (modules/chessBoard.js, ~10 ms) and attached to every edit, so it shows up
+// together with the move.
 const { MessageFlags } = require('discord.js');
 const { Chess } = require('chess.js');
 const envDecrypt = require('../../envDecrypt.js');
+const { drawBoard } = require('../modules/chessBoard.js');
 
 const THINK_MS = 1000;
 const log = (...a) => console.log('[chess]', ...a);
@@ -79,13 +81,16 @@ function ending({ chess, side, resigned }) {
 const row = (...components) => ({ type: 1, components });
 const button = (custom_id, label, style, emoji) => ({ type: 2, custom_id, label, style, ...(emoji && { emoji: { name: emoji } }) });
 
+function boardPng({ chess, side }) {
+  const king = chess.inCheck() && chess.board().flat().find((p) => p?.type === 'k' && p.color === chess.turn());
+  return drawBoard({ board: chess.board(), side, lastMove: chess.history({ verbose: true }).at(-1) || null, check: king ? king.square : null });
+}
+
 function boardEmbed({ chess, side, resigned }) {
-  const last = chess.history({ verbose: true }).at(-1);
-  const img = `https://lichess1.org/export/fen.gif?fen=${encodeURIComponent(chess.fen())}&color=${side}${last ? `&lastMove=${last.lan}` : ''}`;
   return {
     title: `the chat (${side}) vs Cynical`,
     description: movetext(chess.history()) || undefined,
-    image: { url: img },
+    image: { url: 'attachment://board.png' },
     footer: { text: footer(side, resigned) },
     color: 0xb58863,
   };
@@ -103,7 +108,10 @@ function view(game, status, { thinking = false, confirm = false } = {}) {
   else if (confirm) components = [row(button(`chess:resign_yes:${ply}`, 'yes, resign', 4), button(`chess:resign_no:${ply}`, 'nvm', 2))];
   else if (chess.turn() === side[0]) components = [row(button(`chess:type:${ply}`, 'make a move', 1, '♟️'), resign)];
   else components = [row(button(`chess:poke:${ply}`, 'poke Cynical', 1, '👉'), resign)];
-  return { content: status.slice(0, 2000), embeds: [boardEmbed(game)], components, allowedMentions: { parse: [] } };
+  return {
+    content: status.slice(0, 2000), embeds: [boardEmbed(game)], components, allowedMentions: { parse: [] },
+    files: [{ attachment: boardPng(game), name: 'board.png' }], attachments: [], // [] drops the last board
+  };
 }
 
 const typeModal = (ply) => ({
