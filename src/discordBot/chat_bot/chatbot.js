@@ -45,6 +45,7 @@ function addToToday(cost) {
   if (today.day !== day) Object.assign(today, { day, replies: 0, cost: 0 });
   today.replies++;
   today.cost += cost;
+  return today;
 }
 
 // Real people only: in DMs, when they @ avy or say its name, or when they reply to one of
@@ -163,4 +164,5 @@ async function answer(client, message) {
   return seenUpTo;
 }
 
-module.exports = { handleChat };
+// /ask (ask.js) shares these: the same persona, per-person limit, daily totals and filters
+module.exports = { handleChat, getSystemPrompt, underLimit, USER_LIMIT, addToToday, toolCallText, MAX_CALLS };

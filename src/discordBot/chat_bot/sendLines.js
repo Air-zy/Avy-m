@@ -151,4 +151,4 @@ function createLineSender(message, cleanLine = (line) => line) {
   };
 }
 
-module.exports = { createLineSender };
+module.exports = { createLineSender, pieces };

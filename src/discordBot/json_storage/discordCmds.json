@@ -180,5 +180,20 @@
         ]
       }
     ]
+  },
+  {
+    "name": "ask",
+    "description": "ask avy anything",
+    "integration_types": [0, 1],
+    "contexts": [0, 1, 2],
+    "options": [
+      {
+        "name": "question",
+        "description": "what you wanna know",
+        "type": 3,
+        "required": true,
+        "max_length": 500
+      }
+    ]
   }
 ]
