@@ -178,15 +178,27 @@ const { warn } = require('console');
 async function loginAvy() {
   console.log("[STARTED] avy login")
   const tokens = new Set();
+  // one line per token either way, so the host's logs show which bots should be online
   for (const { tokenVar, messageContent } of BOTS) {
-    if (!process.env[tokenVar]) continue;
-    const token = envDecrypt(process.env.avyKey, process.env[tokenVar]);
+    if (!process.env[tokenVar]) {
+      console.log(`[DISCORD BOT] ${tokenVar} not set, skipped`);
+      continue;
+    }
+    let token;
+    try {
+      token = envDecrypt(process.env.avyKey, process.env[tokenVar]);
+    } catch (err) {
+      // a broken second token shouldn't take the first bot down with it
+      console.error(`[DISCORD BOT] ${tokenVar} couldn't be decrypted, skipped: ${err.message}`);
+      continue;
+    }
     // the same account logged in twice would answer everything twice
     if (tokens.has(token)) {
       console.warn(`[DISCORD BOT] ${tokenVar} is a bot that's already logging in, skipped`);
       continue;
     }
     tokens.add(token);
+    console.log(`[DISCORD BOT] ${tokenVar} logging in${messageContent ? ' (with MessageContent)' : ''}`);
     startBot(tokenVar, token, messageContent);
   }
 

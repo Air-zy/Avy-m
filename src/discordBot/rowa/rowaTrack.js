@@ -25,20 +25,29 @@ const CHANNEL_ID = "1359998910105522339"; // in the Rowa server, renamed to "<n>
 
 // `clients` is every bot running (bots.js): the rename goes through whichever is in the Rowa
 // server, so either bot can be the one there.
+let lastError = ''; // the last failure, so the same one isn't logged every minute
+
 async function startRowaTracker(clients) {
   console.log("starting rowa tracker");
 
   setInterval( async () => {
-    const totalPlrs = await getTotalPlayers()
-    if (totalPlrs != lastPlrCount && (Date.now() - lastRenameTime > COOLDOWN_MS) ) {
-      console.log("rowa plr count: ", totalPlrs)
-      
-      const client = clients.find((c) => c.channels.cache.has(CHANNEL_ID)) ?? clients[0];
-      const found_channel = await client.channels.fetch(CHANNEL_ID);
-      await found_channel.setName(`${totalPlrs} playing`);
-            
-      lastPlrCount = totalPlrs
-      lastRenameTime = Date.now();
+    try {
+      const totalPlrs = await getTotalPlayers()
+      if (totalPlrs != lastPlrCount && (Date.now() - lastRenameTime > COOLDOWN_MS) ) {
+        const client = clients.find((c) => c.channels.cache.has(CHANNEL_ID));
+        if (!client) throw new Error("no bot that's online is in the Rowa server");
+        const found_channel = await client.channels.fetch(CHANNEL_ID);
+        await found_channel.setName(`${totalPlrs} playing`);
+        console.log("rowa plr count: ", totalPlrs)
+
+        lastPlrCount = totalPlrs
+        lastRenameTime = Date.now();
+        lastError = '';
+      }
+    } catch (err) {
+      // one short line, and only when the reason changes, instead of a stack trace every minute
+      if (err.message !== lastError) console.warn(`[ROWA] player count rename failed: ${err.message}`);
+      lastError = err.message;
     }
   }, 60000); // every minute
 }
