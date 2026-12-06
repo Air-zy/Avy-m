@@ -19,10 +19,11 @@ const {
 const BOTS = [
   // Avy, the big verified one. MessageContent only with MESSAGE_CONTENT=1, for a local test
   // bot that has it.
-  { tokenVar: 'dToken', messageContent: process.env.MESSAGE_CONTENT === '1' },
-  // A second, smaller account for the servers that need MessageContent: under 10k users its
-  // portal switch can be on. Same commands and chat as Avy.
-  { tokenVar: 'dToken2', messageContent: true },
+  { tokenVar: 'dToken', privileged: process.env.MESSAGE_CONTENT === '1' ? ['MessageContent'] : [] },
+  // A second, smaller account for the servers that need privileged intents: under 10k users its
+  // portal switches can be on (all three are). Same commands and chat as Avy. Presences and
+  // members are only for the status tracker below, and cheap in its few small servers.
+  { tokenVar: 'dToken2', privileged: ['MessageContent', 'GuildPresences', 'GuildMembers'] },
 ];
 
 function slashCommands() {
@@ -43,13 +44,13 @@ cmd_funcs.pass_exports(discordjs, PermissionsBitField)
 
 // One bot account: its own client, with every handler. Things that should happen once no
 // matter how many bots run are in loginAvy instead.
-function startBot(tokenVar, token, messageContent) {
+function startBot(tokenVar, token, privileged) {
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildMessages,
       GatewayIntentBits.DirectMessages,
-      ...(messageContent ? [GatewayIntentBits.MessageContent] : []),
+      ...privileged.map((name) => GatewayIntentBits[name]),
     ],
     partials: [
       Partials.Channel,
@@ -179,7 +180,7 @@ async function loginAvy() {
   console.log("[STARTED] avy login")
   const tokens = new Set();
   // one line per token either way, so the host's logs show which bots should be online
-  for (const { tokenVar, messageContent } of BOTS) {
+  for (const { tokenVar, privileged } of BOTS) {
     if (!process.env[tokenVar]) {
       console.log(`[DISCORD BOT] ${tokenVar} not set, skipped`);
       continue;
@@ -198,26 +199,25 @@ async function loginAvy() {
       continue;
     }
     tokens.add(token);
-    console.log(`[DISCORD BOT] ${tokenVar} logging in${messageContent ? ' (with MessageContent)' : ''}`);
-    startBot(tokenVar, token, messageContent);
+    console.log(`[DISCORD BOT] ${tokenVar} logging in${privileged.length ? ` (with ${privileged.join(', ')})` : ''}`);
+    startBot(tokenVar, token, privileged);
   }
 
   // The rest runs once, not per bot, on the first one (Avy).
   const main = clients[0];
   if (!main) return console.error('[DISCORD BOT] no bot token in the env');
 
-  // Never fires for now: it needs the GuildPresences intent, which no bot asks for.
-  main.on('presenceUpdate', async (oldPresence, newPresence) => {
-    let member = newPresence.member;
-    //let status = newPresence.clientStatus
-    let normal_status = newPresence.status
-    if (member.user.bot == false && member.user.id == ownerId) {
-      statusTracker.statusUpd(normal_status)
-    }
+  // Your online status comes from presences, which need the GuildPresences intent: the status
+  // tracker runs on the bot that has it (the second one), else on the first, where it only
+  // ever logs offline. It starts once that bot is in, so the presences it got on login are
+  // already cached.
+  const watcher = clients.find((c) => c.options.intents.has(GatewayIntentBits.GuildPresences)) ?? main;
+  watcher.on('presenceUpdate', (oldPresence, newPresence) => {
+    if (newPresence.userId === ownerId) statusTracker.statusUpd(newPresence.status)
   });
+  watcher.once('clientReady', () => initStatusTracker(watcher));
 
   startRowaTracker(clients)
-  initStatusTracker(main);
 
   // fetch yt-dlp (~40MB) a minute after boot so the first /tomp4 that needs it isn't slow
   setTimeout(() => require('./modules/ytdlp.js').ensure().catch(() => {}), 60000);
