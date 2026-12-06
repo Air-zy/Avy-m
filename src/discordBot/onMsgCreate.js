@@ -7,19 +7,27 @@ const userTimeouts = new Map();
 const delay = 1000;
 const { sendToRowa } = require("./rowa/sendMsgToRowa.js")
 const { handleChat } = require("./chat_bot/chatbot.js")
+const { othersTurn, bridgeFor } = require("./bots.js")
 
 module.exports = async (client, message) => {
-  if (userTimeouts.has(message.author.id)) {
+  // per bot: with two bots in one server both get every message, and the first mustn't gate
+  // the other out of it
+  const gateKey = `${client.user.id}:${message.author.id}`;
+  if (userTimeouts.has(gateKey)) {
     return;
   }
-  userTimeouts.set(message.author.id, true);
+  userTimeouts.set(gateKey, true);
 
   try {
-    if (message.channel.id === "1404212337426042910" && !message.webhookId) { // whooks channel
+    // whooks channel: forwarded by one bot only, so nothing reaches the game twice
+    if (message.channel.id === "1404212337426042910" && !message.webhookId && bridgeFor(message.guildId) === client) {
       const msgContent = message.content
       const userName = message.author.username
       sendToRowa(userName, msgContent);
     }
+
+    // pings or replies to the other bot: theirs to answer, no commands or chat from this one
+    if (othersTurn(client, message)) return;
 
     const msg_channel = message.channel
     if (message.content.startsWith(cmdprefix)) { // if command
@@ -41,7 +49,7 @@ module.exports = async (client, message) => {
   } finally {
     // in a finally so nothing that throws above can leave this user gated forever
     setTimeout(() => {
-      userTimeouts.delete(message.author.id);
+      userTimeouts.delete(gateKey);
     }, delay);
   }
 }

@@ -2,151 +2,158 @@ const fs = require('fs');
 const envDecrypt = require('../envDecrypt.js');
 const discordjs = require("discord.js");
 const { startMemeStatus } = require("./modules/memeStatus.js");
+const { clients } = require('./bots.js');
 const {
   Client,
   GatewayIntentBits,
   Partials,
   PermissionsBitField,
-  REST,
   Routes
 } = discordjs;
-const client = new Client({
-  // Privileged intents (GuildPresences, GuildMembers, MessageContent) were revoked by Discord.
-  // Requesting them makes the gateway refuse the login with "Used disallowed intents" (close code 4014).
-  // Only re-add them once the Developer Portal shows them enabled again.
-  intents: [
-    GatewayIntentBits.Guilds,
-    GatewayIntentBits.GuildMessages,
-    GatewayIntentBits.DirectMessages,
-    // MessageContent only with MESSAGE_CONTENT=1: the test bot has it, Avy's is waiting on
-    // review 69913636. Set it on Koyeb once the portal shows it enabled again.
-    ...(process.env.MESSAGE_CONTENT === '1' ? [GatewayIntentBits.MessageContent] : []),
-  ],
-  partials: [
-    Partials.Channel,
-    Partials.GuildMember
-  ]
-});
 
-client.on('clientReady', async () => {
-  console.log(`[SUCCESS login] ${client.user.tag}!`);
+// The bot accounts this process runs, all from this same code. Only the ones whose token is
+// in the env log in, so locally (or on a host without dToken2) it's just the one.
+// Discord took Avy's privileged intents away and denied the review (69913636). Requesting an
+// intent the Developer Portal doesn't have on makes Discord refuse the login ("Used disallowed
+// intents", close code 4014), so each account asks only for what its portal has.
+const BOTS = [
+  // Avy, the big verified one. MessageContent only with MESSAGE_CONTENT=1, for a local test
+  // bot that has it.
+  { tokenVar: 'dToken', messageContent: process.env.MESSAGE_CONTENT === '1' },
+  // A second, smaller account for the servers that need MessageContent: under 10k users its
+  // portal switch can be on. Same commands and chat as Avy.
+  { tokenVar: 'dToken2', messageContent: true },
+];
 
-  // Custom status = newest LIMC video title, checked hourly (falls back to "kya")
-  startMemeStatus(client);
-
-  // fetch yt-dlp (~40MB) a minute after boot so the first /tomp4 that needs it isn't slow
-  setTimeout(() => require('./modules/ytdlp.js').ensure().catch(() => {}), 60000);
-
+function slashCommands() {
   const commands = JSON.parse(fs.readFileSync('src/discordBot/json_storage/discordCmds.json'));
   // /restyle's style choices come from the presets, so the list lives in one place
   const { styleChoices } = require('./modules/restyle.js');
   commands.find(c => c.name === 'restyle').options.find(o => o.name === 'style').choices = styleChoices();
-  const rest = new REST({ version: '10' }).setToken(
-    envDecrypt(process.env.avyKey, process.env.dToken)
-  );
-  console.log('[DISCORD BOT] syncing global commands...');
-  await rest.put(
-    Routes.applicationCommands(client.user.id),
-    { body: commands }
-  );
-})
-
-client.on('interactionCreate', async (interaction) => {
-  // dropdowns, buttons and pop-up forms: custom_id "restyle:<key>" goes to interactions/restyle.js's .component
-  if (interaction.isStringSelectMenu() || interaction.isButton() || interaction.isModalSubmit()) {
-    const name = interaction.customId.split(':')[0];
-    if (!/^[a-z_]+$/.test(name)) return;
-    try {
-      await require(`./interactions/${name}.js`).component?.(interaction, client);
-    } catch (error) {
-      console.warn(`[DISCORD INTER] component ${interaction.customId} failed:`, error);
-    }
-    return;
-  }
-
-  // option suggestions as you type (/say's voice picker): the command file's .autocomplete
-  if (interaction.isAutocomplete()) {
-    try {
-      await require(`./interactions/${interaction.commandName}.js`).autocomplete?.(interaction);
-    } catch (error) {
-      console.warn(`[DISCORD INTER] autocomplete for ${interaction.commandName} failed:`, error);
-    }
-    return;
-  }
-
-  if (!interaction.isCommand()) return;
-  const commandName = interaction.commandName;
-  try {
-    // right-click (context menu) commands have names like "Remove background" -> remove_background.js
-    const command = require(`./interactions/${commandName.toLowerCase().replace(/ /g, '_')}.js`);
-    if (command && typeof command === 'function') {
-      await command(interaction, client);
-    } else {
-      await interaction.reply({
-        content: 'cmd exists but (air) is stupid and format it wrong. dm him',
-        ephemeral: true
-      });
-    }
-  } catch (error) {
-    console.warn(`Command handler for "${commandName}" not found.`, error);
-
-    try {
-      if (error && error.stack && error.message) {
-        if (interaction.deferred || interaction.replied) {
-          await interaction.editReply("```js\nCMD err: " + error + '```');
-        } else {
-          await interaction.reply("```js\nCMD err: " + error + '```');
-        }
-      } else {
-        await interaction.reply("```js\nCMD err: " + error + '```')
-      }
-    } catch (err2) {
-      console.log('\n[DISCORD INTER ERROR] ', error)
-    }
-  }
-});
-
-client.on('error', error => {
-  console.log('[DISCORD BOT] api error:', error);
-});
-
-client.on('warn', info => {
-  console.log('[DISCORD BOT] api warn:', info);
-});
-
-const statusTracker = require('./modules/statusTracker.js')
-const ownerId = envDecrypt(process.env.avyKey, process.env.ownerId)
-client.on('presenceUpdate', async (oldPresence, newPresence) => {
-  let member = newPresence.member;
-  //let status = newPresence.clientStatus
-  let normal_status = newPresence.status
-  if (member.user.bot == false && member.user.id == ownerId) {
-    statusTracker.statusUpd(normal_status)
-  }
-});
+  return commands;
+}
 
 const authorized_users = JSON.parse(
   fs.readFileSync("src/discordBot/json_storage/configs.json")
 )[0].authorized_users;
 
-client.on('guildCreate', async (guild) => {
-  console.log(`[Discord Bot] added/joined to ${guild.name}`);
-  for (const userId of authorized_users) {
-    const recipient = await client.users.fetch(userId);
-    const found_channel = await recipient.createDM();
-    found_channel.send("[SYSTEM] avy added to guild: " + guild.id + "\n" + guild.name)
-  }
-});
-
-//
-
 const onMsgCreate = require('./onMsgCreate.js')
-client.on("messageCreate", (message) => onMsgCreate(client, message));
-
 const cmd_funcs = require("./msg_cmds.js");
-cmd_funcs.pass_exports(client, discordjs, PermissionsBitField)
+cmd_funcs.pass_exports(discordjs, PermissionsBitField)
 
-async function initStatusTracker() {
+// One bot account: its own client, with every handler. Things that should happen once no
+// matter how many bots run are in loginAvy instead.
+function startBot(tokenVar, token, messageContent) {
+  const client = new Client({
+    intents: [
+      GatewayIntentBits.Guilds,
+      GatewayIntentBits.GuildMessages,
+      GatewayIntentBits.DirectMessages,
+      ...(messageContent ? [GatewayIntentBits.MessageContent] : []),
+    ],
+    partials: [
+      Partials.Channel,
+      Partials.GuildMember
+    ]
+  });
+  clients.push(client);
+
+  client.on('clientReady', async () => {
+    console.log(`[SUCCESS login] ${client.user.tag}!`);
+
+    // Custom status = newest LIMC video title, checked hourly (falls back to "kya")
+    startMemeStatus(client);
+
+    console.log(`[DISCORD BOT] syncing global commands for ${client.user.tag}...`);
+    await client.rest.put(
+      Routes.applicationCommands(client.user.id),
+      { body: slashCommands() }
+    );
+  })
+
+  client.on('interactionCreate', async (interaction) => {
+    // dropdowns, buttons and pop-up forms: custom_id "restyle:<key>" goes to interactions/restyle.js's .component
+    if (interaction.isStringSelectMenu() || interaction.isButton() || interaction.isModalSubmit()) {
+      const name = interaction.customId.split(':')[0];
+      if (!/^[a-z_]+$/.test(name)) return;
+      try {
+        await require(`./interactions/${name}.js`).component?.(interaction, client);
+      } catch (error) {
+        console.warn(`[DISCORD INTER] component ${interaction.customId} failed:`, error);
+      }
+      return;
+    }
+
+    // option suggestions as you type (/say's voice picker): the command file's .autocomplete
+    if (interaction.isAutocomplete()) {
+      try {
+        await require(`./interactions/${interaction.commandName}.js`).autocomplete?.(interaction);
+      } catch (error) {
+        console.warn(`[DISCORD INTER] autocomplete for ${interaction.commandName} failed:`, error);
+      }
+      return;
+    }
+
+    if (!interaction.isCommand()) return;
+    const commandName = interaction.commandName;
+    try {
+      // right-click (context menu) commands have names like "Remove background" -> remove_background.js
+      const command = require(`./interactions/${commandName.toLowerCase().replace(/ /g, '_')}.js`);
+      if (command && typeof command === 'function') {
+        await command(interaction, client);
+      } else {
+        await interaction.reply({
+          content: 'cmd exists but (air) is stupid and format it wrong. dm him',
+          ephemeral: true
+        });
+      }
+    } catch (error) {
+      console.warn(`Command handler for "${commandName}" not found.`, error);
+
+      try {
+        if (error && error.stack && error.message) {
+          if (interaction.deferred || interaction.replied) {
+            await interaction.editReply("```js\nCMD err: " + error + '```');
+          } else {
+            await interaction.reply("```js\nCMD err: " + error + '```');
+          }
+        } else {
+          await interaction.reply("```js\nCMD err: " + error + '```')
+        }
+      } catch (err2) {
+        console.log('\n[DISCORD INTER ERROR] ', error)
+      }
+    }
+  });
+
+  client.on('error', error => {
+    console.log('[DISCORD BOT] api error:', error);
+  });
+
+  client.on('warn', info => {
+    console.log('[DISCORD BOT] api warn:', info);
+  });
+
+  client.on('guildCreate', async (guild) => {
+    console.log(`[Discord Bot] ${client.user.tag} added/joined to ${guild.name}`);
+    for (const userId of authorized_users) {
+      const recipient = await client.users.fetch(userId);
+      const found_channel = await recipient.createDM();
+      found_channel.send(`[SYSTEM] ${client.user.username} added to guild: ` + guild.id + "\n" + guild.name)
+    }
+  });
+
+  client.on("messageCreate", (message) => onMsgCreate(client, message));
+
+  client.login(token)
+    .catch(err => console.error(`[DISCORD BOT] ${tokenVar} login failed:`, err));
+  return client;
+}
+
+const statusTracker = require('./modules/statusTracker.js')
+const ownerId = envDecrypt(process.env.avyKey, process.env.ownerId)
+
+async function initStatusTracker(client) {
   console.log("starting Status Tracker")
   const rowaGuildID = '1359998909384228864';
 
@@ -170,10 +177,38 @@ const { startRowaTracker } = require("./rowa/rowaTrack.js"); // load ts
 const { warn } = require('console');
 async function loginAvy() {
   console.log("[STARTED] avy login")
-  startRowaTracker(client)
-  client.login(envDecrypt(process.env.avyKey, process.env.dToken))
-    .catch(err => console.error('[DISCORD BOT] login failed:', err));
-  initStatusTracker();
+  const tokens = new Set();
+  for (const { tokenVar, messageContent } of BOTS) {
+    if (!process.env[tokenVar]) continue;
+    const token = envDecrypt(process.env.avyKey, process.env[tokenVar]);
+    // the same account logged in twice would answer everything twice
+    if (tokens.has(token)) {
+      console.warn(`[DISCORD BOT] ${tokenVar} is a bot that's already logging in, skipped`);
+      continue;
+    }
+    tokens.add(token);
+    startBot(tokenVar, token, messageContent);
+  }
+
+  // The rest runs once, not per bot, on the first one (Avy).
+  const main = clients[0];
+  if (!main) return console.error('[DISCORD BOT] no bot token in the env');
+
+  // Never fires for now: it needs the GuildPresences intent, which no bot asks for.
+  main.on('presenceUpdate', async (oldPresence, newPresence) => {
+    let member = newPresence.member;
+    //let status = newPresence.clientStatus
+    let normal_status = newPresence.status
+    if (member.user.bot == false && member.user.id == ownerId) {
+      statusTracker.statusUpd(normal_status)
+    }
+  });
+
+  startRowaTracker(clients)
+  initStatusTracker(main);
+
+  // fetch yt-dlp (~40MB) a minute after boot so the first /tomp4 that needs it isn't slow
+  setTimeout(() => require('./modules/ytdlp.js').ensure().catch(() => {}), 60000);
 }
 
 module.exports = { loginAvy };

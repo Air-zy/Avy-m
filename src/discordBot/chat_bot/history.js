@@ -15,8 +15,10 @@ const SLACK = 20;
 const FETCH = 100;          // messages fetched the first time avy talks in a channel
 const MAX_CHARS = 1000;     // per message, so one wall of text can't eat the prompt
 
-const fetched = new Set();  // channel ids whose recent messages are already in the cache
-const anchors = new Map();  // channel id -> id of the oldest message in its window
+// Both keyed "bot id:channel id": each bot has its own message cache, and with two bots in
+// one channel (bots.js) they read it differently.
+const fetched = new Set();  // channels whose recent messages are already in that bot's cache
+const anchors = new Map();  // key -> id of the oldest message in the channel's window
 
 // avy's name as the model reads it: in "@avy" mentions, and as the "avy: " label it
 // sometimes copies from the "name: text" turns and starts its own reply with
@@ -103,8 +105,9 @@ function render(client, msg) {
 // Oldest first. The first call per channel fetches; after that discord.js keeps
 // channel.messages.cache current from the gateway (new, edited and deleted messages).
 async function recentMessages(channel, trigger) {
-  if (!fetched.has(channel.id)) {
-    fetched.add(channel.id); // also on failure, so a channel avy can't read isn't retried every turn
+  const key = `${channel.client.user.id}:${channel.id}`;
+  if (!fetched.has(key)) {
+    fetched.add(key); // also on failure, so a channel avy can't read isn't retried every turn
     await channel.messages.fetch({ limit: FETCH }).catch((err) => {
       console.warn(`[CHAT] couldn't fetch history in ${channel.id}:`, err.message);
     });
@@ -114,10 +117,10 @@ async function recentMessages(channel, trigger) {
   return msgs.sort((a, b) => a.createdTimestamp - b.createdTimestamp);
 }
 
-function windowFrom(channelId, items) {
-  let start = items.findIndex((x) => x.msg.id === anchors.get(channelId));
+function windowFrom(key, items) {
+  let start = items.findIndex((x) => x.msg.id === anchors.get(key));
   if (start === -1 || items.length - start > KEEP + SLACK) start = Math.max(0, items.length - KEEP);
-  anchors.set(channelId, items[start]?.msg.id);
+  anchors.set(key, items[start]?.msg.id);
   return items.slice(start);
 }
 
@@ -152,7 +155,7 @@ async function buildHistory(client, trigger) {
   let lastText = null; // the run's latest message, and how many times in a row it was sent
   let repeats = 1;
   let unrepeated = ''; // the turn's content up to that message, before any "(xN)"
-  for (const { msg, text } of windowFrom(channel.id, items)) {
+  for (const { msg, text } of windowFrom(`${client.user.id}:${channel.id}`, items)) {
     const isAvy = msg.author.id === client.user.id;
     const name = speakerName(msg.author);
     if (!isAvy) addEchoes(name, text);

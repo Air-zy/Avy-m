@@ -65,7 +65,8 @@ function shouldRespond(client, message) {
 // that comes in meanwhile isn't dropped: the newest one waits, and when the current reply
 // is out avy answers it with fresh history, which has everything said in between. If it had
 // already reached avy before that reply was written, the reply covered it and it's dropped.
-const waiting = new Map(); // channel id -> newest message waiting for a reply (null: none yet)
+// Per bot as well: with two bots in one channel, each keeps its own queue.
+const waiting = new Map(); // "bot id:channel id" -> newest message waiting for a reply (null: none yet)
 
 async function handleChat(client, message) {
   if (!shouldRespond(client, message)) return;
@@ -86,21 +87,21 @@ async function handleChat(client, message) {
     return;
   }
 
-  const channelId = message.channelId;
-  if (waiting.has(channelId)) {
-    waiting.set(channelId, message);
+  const key = `${client.user.id}:${message.channelId}`;
+  if (waiting.has(key)) {
+    waiting.set(key, message);
     return;
   }
-  waiting.set(channelId, null);
+  waiting.set(key, null);
   try {
     for (let next = message; next; ) {
       const seenUpTo = await answer(client, next);
-      next = waiting.get(channelId);
-      waiting.set(channelId, null);
+      next = waiting.get(key);
+      waiting.set(key, null);
       if (next && next.createdTimestamp <= seenUpTo) next = null;
     }
   } finally {
-    waiting.delete(channelId);
+    waiting.delete(key);
   }
 }
 

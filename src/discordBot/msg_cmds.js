@@ -4,7 +4,6 @@ const path = require('path');
 const { loadCommands } = require('./commands');
 const { toText, reverseLines } = require('./modules/text');
 
-let client;
 let discordjs;
 let Permissions;
 let commands;
@@ -19,8 +18,7 @@ function loadConfig() {
   authorizedUsers = Array.isArray(config.authorized_users) ? config.authorized_users.map(String) : [];
 }
 
-function pass_exports(p_client, p_discordjs, p_Permissions) {
-  client = p_client;
+function pass_exports(p_discordjs, p_Permissions) {
   discordjs = p_discordjs;
   Permissions = p_Permissions;
   loadConfig();
@@ -30,7 +28,7 @@ function pass_exports(p_client, p_discordjs, p_Permissions) {
 function buildContext(message) {
   return {
     message,
-    client,
+    client: message.client, // the bot that got the message: there can be two (bots.js)
     discordjs,
     Permissions,
     utils: { toText, reverseLines },

@@ -21,7 +21,11 @@ let lastPlrCount = 0
 let lastRenameTime = 0;
 const COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
 
-async function startRowaTracker(client) {
+const CHANNEL_ID = "1359998910105522339"; // in the Rowa server, renamed to "<n> playing"
+
+// `clients` is every bot running (bots.js): the rename goes through whichever is in the Rowa
+// server, so either bot can be the one there.
+async function startRowaTracker(clients) {
   console.log("starting rowa tracker");
 
   setInterval( async () => {
@@ -29,7 +33,8 @@ async function startRowaTracker(client) {
     if (totalPlrs != lastPlrCount && (Date.now() - lastRenameTime > COOLDOWN_MS) ) {
       console.log("rowa plr count: ", totalPlrs)
       
-      const found_channel = await client.channels.fetch("1359998910105522339");
+      const client = clients.find((c) => c.channels.cache.has(CHANNEL_ID)) ?? clients[0];
+      const found_channel = await client.channels.fetch(CHANNEL_ID);
       await found_channel.setName(`${totalPlrs} playing`);
             
       lastPlrCount = totalPlrs
